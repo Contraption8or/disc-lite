@@ -28,6 +28,8 @@ enum Action {
     RemoveFromDisc(TrackRef),
     Restore(String),
     AskDelete(TrackRef),
+    EditTags(TrackRef),
+    SearchTag(String),
 }
 
 fn view_title(app: &DiscApp) -> String {
@@ -128,7 +130,7 @@ fn toolbar(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             .id(search_id)
             .frame(egui::Frame::NONE)
             .font(theme::font(13.0))
-            .hint_text(egui::RichText::new("Search all music   Ctrl+F").color(theme::TEXT3()))
+            .hint_text(egui::RichText::new("Search music and tags   Ctrl+F").color(theme::TEXT3()))
             .vertical_align(egui::Align::Center),
     );
     if app.search_focus_requested {
@@ -272,10 +274,21 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
                     meta.push(loc);
                 }
                 meta.push(format_size(t.size));
+                // Tags first (click one to search it), then the rest.
+                let mut x = info_left;
+                if let Some(tags) = app.settings.tags.get(&t.id).cloned() {
+                    let y = inner.center().y + 2.0 + 8.0;
+                    let max_x = info_left + info_w * 0.7;
+                    let (clicked, end) = crate::ui_tags::row_chips(ui, &tags, x, y, max_x, &t.id);
+                    if let Some(tag) = clicked {
+                        actions.push(Action::SearchTag(tag));
+                    }
+                    x = end + 6.0;
+                }
                 let p = ui.painter();
                 let col = if missing { theme::DANGER() } else { theme::TEXT3() };
-                let g = widgets::elided(p, &meta.join("  ·  "), theme::font(12.0), col, info_w);
-                p.galley(pos2(info_left, inner.center().y + 2.0), g, col);
+                let g = widgets::elided(p, &meta.join("  ·  "), theme::font(12.0), col, (info_left + info_w - x).max(0.0));
+                p.galley(pos2(x, inner.center().y + 2.0), g, col);
             }
             // Duration, right-aligned in its own column.
             if let Some(d) = app.waves.duration(&t.id) {
@@ -361,6 +374,10 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
                     actions.push(Action::StartRename(tc.clone()));
                     ui.close();
                 }
+                if ui.button("Edit Tags…").clicked() {
+                    actions.push(Action::EditTags(tc.clone()));
+                    ui.close();
+                }
                 if ui.button("Copy File Path").clicked() {
                     actions.push(Action::CopyPath(tc.clone()));
                     ui.close();
@@ -422,6 +439,8 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
                 app.show_toast("Copied file path");
             }
             Action::Reveal(t) => crate::library::reveal_in_explorer(&t.path),
+            Action::EditTags(t) => app.tag_editor = Some(crate::ui_tags::TagEditor::new(t)),
+            Action::SearchTag(tag) => app.search_tag(&tag),
             Action::RemoveFromDisc(t) => app.remove_track_from_disc(&t),
             Action::Restore(id) => app.restore_tracks(vec![id]),
             Action::AskDelete(t) => {

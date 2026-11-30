@@ -92,6 +92,8 @@ pub struct DiscApp {
     titlebar_theme: Option<&'static str>,
     /// (track id, text being typed)
     pub renaming: Option<(String, String)>,
+    /// The Edit Tags dialog, while open.
+    pub tag_editor: Option<crate::ui_tags::TagEditor>,
     pub renaming_focus_requested: bool,
     pub confirm: Option<(Confirm, PendingConfirm)>,
     pub toast: Option<(String, Instant)>,
@@ -166,6 +168,7 @@ impl DiscApp {
             bridge: crate::connector::Bridge::start(ctx.clone()),
             titlebar_theme: None,
             renaming: None,
+            tag_editor: None,
             renaming_focus_requested: false,
             confirm: None,
             toast: if imported {
@@ -305,8 +308,14 @@ impl DiscApp {
             self.view_dirty = false;
             let q = self.search.trim().to_lowercase();
             self.view = if !q.is_empty() {
-                // A search always spans the whole library.
-                self.all_tracks.iter().filter(|t| t.file_name.to_lowercase().contains(&q)).cloned().collect()
+                // A search always spans the whole library, and matches file
+                // names and tags.
+                let tags = &self.settings.tags;
+                self.all_tracks
+                    .iter()
+                    .filter(|t| t.file_name.to_lowercase().contains(&q) || crate::tags::matches(tags, &t.id, &q))
+                    .cloned()
+                    .collect()
             } else if self.active == "favorites" {
                 self.all_tracks.iter().filter(|t| self.favorites.contains(&t.id)).cloned().collect()
             } else if self.active == "removed" {
@@ -358,6 +367,7 @@ impl DiscApp {
             active_name,
             search: self.search.trim().to_string(),
             scanning,
+            tags: self.settings.tags.clone(),
         });
     }
 
@@ -416,6 +426,7 @@ impl DiscApp {
             if self.hidden.remove(old) {
                 self.hidden.insert(new_id.clone());
             }
+            crate::tags::rename(&mut self.settings.tags, old, &new_id);
             for q in self.queue.iter_mut().filter(|q| *q == old) {
                 *q = new_id.clone();
             }
@@ -739,6 +750,30 @@ impl DiscApp {
 
     fn track_name(&self, id: &str) -> String {
         self.folder_tracks.values().flatten().find(|t| t.id == id).map(|t| t.stem.clone()).unwrap_or_else(|| "track".into())
+    }
+
+    /// Tags changed: save, and rebuild the list (a search may match them
+    /// now, and Claude's copy of the library is refreshed with the list).
+    pub fn tags_changed(&mut self) {
+        self.mark_settings_dirty();
+        self.view_dirty = true;
+    }
+
+    pub fn add_tags(&mut self, id: &str, raw: &str) {
+        if crate::tags::add(&mut self.settings.tags, id, raw) > 0 {
+            self.tags_changed();
+        }
+    }
+
+    pub fn remove_tag(&mut self, id: &str, tag: &str) {
+        crate::tags::remove(&mut self.settings.tags, id, tag);
+        self.tags_changed();
+    }
+
+    /// Clicking a tag chip: search for that tag.
+    pub fn search_tag(&mut self, tag: &str) {
+        self.search = tag.to_string();
+        self.view_dirty = true;
     }
 
     pub fn toggle_favorite(&mut self, id: &str) {
@@ -1100,6 +1135,7 @@ impl eframe::App for DiscApp {
         crate::ui_tracks::show(self, ui, &ctx, frame);
 
         self.handle_confirm(&ctx);
+        crate::ui_tags::show(self, &ctx);
         self.handle_update(&ctx);
         self.draw_toast(&ctx);
         self.rebuild_if_needed();

@@ -37,6 +37,8 @@ pub struct Settings {
     #[serde(default = "default_sort")]
     pub sort: String,
     pub sort_desc: bool,
+    /// Song tags: { track path: [tag, ...] } (see tags.rs).
+    pub tags: crate::tags::Tags,
     pub expanded: Vec<String>,
     pub placement: HashMap<String, String>,
     pub order: HashMap<String, Vec<String>>,
@@ -54,6 +56,7 @@ impl Default for Settings {
             theme: default_theme(),
             sort: default_sort(),
             sort_desc: false,
+            tags: Default::default(),
             expanded: Vec::new(),
             placement: HashMap::new(),
             order: HashMap::new(),

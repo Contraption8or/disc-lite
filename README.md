@@ -1,8 +1,8 @@
 # Disc Lite
 
 A stripped-down, black-and-white version of [Disc](https://github.com/Contraption8or/Disc): just your music
-folders, waveform rows, and drag-to-Premiere. No themes, panels, tags,
-collections, timers, or settings screens.
+folders, waveform rows, and drag-to-Premiere. No panels, collections,
+timers, or settings screens.
 
 Version 2 is a ground-up rewrite in Rust with a fully native UI (egui), so
 there's no browser engine inside: one ~7.5 MB `.exe`, a window in about a
@@ -36,7 +36,10 @@ quarter of a second, and a fraction of the Electron version's memory.
   shuffle, volume, pin on top). Play follows the Shuffle toggle; with it on,
   the queue reshuffles and keeps going at the end. Loop repeats the current
   track.
-- **Search** across all music. Drop audio files onto the window (or use
+- **Tags**: right-click a song → *Edit Tags…* to label it ("epic", "intro",
+  ...). Tags show as small chips on the row; click one to see everything
+  with that tag. Tags follow a file when it is renamed.
+- **Search** across all music, by file name or tag. Drop audio files onto the window (or use
   *Import*) to copy them into the folder you're viewing.
 - Keys: `Space` play/pause · `←`/`→` seek 5s · `↑`/`↓` volume · `S` shuffle · `L` loop · `Ctrl+Z` undo (remove, restore, rename) ·
   `Ctrl+F` or `/` search · in the folder column: `Delete` remove selected,
@@ -97,5 +100,6 @@ run against a throwaway profile instead.
 - `src/update.rs` — update check at launch and the in-place exe swap
 - `src/connector.rs` — the app's local bridge for Claude; `src/mcp.rs` —
   the `--mcp` server Claude runs; `src/claude_setup.rs` — the Connect button
+- `src/tags.rs`, `src/ui_tags.rs` — song tags and the Edit Tags dialog
 - `src/theme.rs`, `src/icons.rs`, `src/widgets.rs` — themes, painted
   icons, shared widgets

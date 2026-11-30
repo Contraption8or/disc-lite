@@ -75,3 +75,7 @@ settings, or other features; that's what regular Disc is for.
   deepest added folder owns those tracks; `tree::build_model` drops them
   from the outer folder (`nested_added_dirs`) so the tree doesn't show the
   directory twice.
+- Song tags live in `settings.tags` ({ track path: [tag] }, logic in
+  `tags.rs`, dialog and row chips in `ui_tags.rs`). Like favorites they're
+  keyed by path, so `apply_renames` moves them. Search matches file name
+  OR tag, and the connector's `list_tracks` includes them as `disc_tags`.

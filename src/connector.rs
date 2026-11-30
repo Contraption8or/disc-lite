@@ -36,6 +36,8 @@ pub struct Snapshot {
     pub search: String,
     /// Some folders haven't finished their first scan yet.
     pub scanning: bool,
+    /// Song tags from Disc (track path -> tags).
+    pub tags: crate::tags::Tags,
 }
 
 pub enum Event {
@@ -272,7 +274,7 @@ fn current_path(t: &TrackRef, renamed: &HashMap<String, PathBuf>) -> PathBuf {
 fn list_tracks(snap: &Snapshot, renamed: &HashMap<String, PathBuf>, params: &Value) -> Result<Value, String> {
     let (key, name, mut tracks) = resolve(snap, params["folder"].as_str())?;
     if let Some(q) = params["search"].as_str().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
-        tracks.retain(|t| t.file_name.to_lowercase().contains(&q));
+        tracks.retain(|t| t.file_name.to_lowercase().contains(&q) || crate::tags::matches(&snap.tags, &t.id, &q));
     }
     let total = tracks.len();
     let offset = params["offset"].as_u64().unwrap_or(0) as usize;
@@ -288,6 +290,7 @@ fn list_tracks(snap: &Snapshot, renamed: &HashMap<String, PathBuf>, params: &Val
                 "name": p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
                 "extension": p.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
                 "subfolder": t.rel_dir,
+                "disc_tags": snap.tags.get(&t.id).cloned().unwrap_or_default(),
             })
         })
         .collect();

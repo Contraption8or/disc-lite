@@ -1,0 +1,114 @@
+//! Song tags: free-form labels per track ("epic", "intro", "lofi"), kept in
+//! settings as { track path: [tag, ...] }. Tags keep the capitalization they
+//! were first typed with, but compare case-insensitively.
+
+use std::collections::{BTreeMap, HashMap};
+
+pub type Tags = BTreeMap<String, Vec<String>>;
+
+const MAX_LEN: usize = 40;
+
+/// What a typed tag becomes: trimmed, inner spaces collapsed, a leading "#"
+/// dropped, at most 40 characters. None if nothing's left.
+pub fn normalize(raw: &str) -> Option<String> {
+    let s = raw.trim().trim_start_matches('#');
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let s: String = s.chars().take(MAX_LEN).collect();
+    let s = s.trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+/// The spelling a tag already has somewhere in the library, so "Epic" and
+/// "epic" don't become two tags.
+fn existing_spelling(tags: &Tags, tag: &str) -> Option<String> {
+    let low = tag.to_lowercase();
+    tags.values().flatten().find(|t| t.to_lowercase() == low).cloned()
+}
+
+/// Adds each comma-separated tag in `raw` to `track`. Returns how many were new.
+pub fn add(tags: &mut Tags, track: &str, raw: &str) -> usize {
+    let mut added = 0;
+    for part in raw.split(',') {
+        let Some(tag) = normalize(part) else { continue };
+        let tag = existing_spelling(tags, &tag).unwrap_or(tag);
+        let list = tags.entry(track.to_string()).or_default();
+        if !list.iter().any(|t| t.to_lowercase() == tag.to_lowercase()) {
+            list.push(tag);
+            added += 1;
+        }
+    }
+    if tags.get(track).is_some_and(|l| l.is_empty()) {
+        tags.remove(track);
+    }
+    added
+}
+
+pub fn remove(tags: &mut Tags, track: &str, tag: &str) {
+    let low = tag.to_lowercase();
+    if let Some(list) = tags.get_mut(track) {
+        list.retain(|t| t.to_lowercase() != low);
+        if list.is_empty() {
+            tags.remove(track);
+        }
+    }
+}
+
+/// A file was renamed: its tags go with it.
+pub fn rename(tags: &mut Tags, old: &str, new: &str) {
+    if let Some(list) = tags.remove(old) {
+        tags.insert(new.to_string(), list);
+    }
+}
+
+/// Does `track` have a tag containing the search text? (A leading "#" in
+/// the search is ignored, so "#epic" works too.)
+pub fn matches(tags: &Tags, track: &str, query_lower: &str) -> bool {
+    let q = query_lower.trim().trim_start_matches('#').trim();
+    !q.is_empty() && tags.get(track).is_some_and(|l| l.iter().any(|t| t.to_lowercase().contains(q)))
+}
+
+/// Every tag in use, most-used first (ties alphabetical), with counts.
+pub fn all(tags: &Tags) -> Vec<(String, usize)> {
+    let mut counts: HashMap<String, (String, usize)> = HashMap::new();
+    for t in tags.values().flatten() {
+        counts.entry(t.to_lowercase()).or_insert_with(|| (t.clone(), 0)).1 += 1;
+    }
+    let mut v: Vec<(String, usize)> = counts.into_values().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_what_you_type() {
+        assert_eq!(normalize("  #Epic   Build "), Some("Epic Build".into()));
+        assert_eq!(normalize(" # "), None);
+        assert_eq!(normalize(&"x".repeat(60)).unwrap().len(), 40);
+    }
+
+    #[test]
+    fn add_remove_rename_and_match() {
+        let mut t = Tags::new();
+        assert_eq!(add(&mut t, "a.mp3", "Epic, intro ,, #Lofi"), 3);
+        assert_eq!(add(&mut t, "a.mp3", "epic"), 0, "case-insensitive duplicate");
+        // A second song reuses the library's spelling.
+        assert_eq!(add(&mut t, "b.mp3", "EPIC"), 1);
+        assert_eq!(t["b.mp3"], vec!["Epic".to_string()]);
+
+        assert!(matches(&t, "a.mp3", "lo"));
+        assert!(matches(&t, "b.mp3", "#epic"));
+        assert!(!matches(&t, "b.mp3", "intro"));
+        assert!(!matches(&t, "c.mp3", "epic"));
+        assert!(!matches(&t, "a.mp3", "#"));
+
+        assert_eq!(all(&t), vec![("Epic".into(), 2), ("intro".into(), 1), ("Lofi".into(), 1)]);
+
+        rename(&mut t, "a.mp3", "A2.mp3");
+        assert!(matches(&t, "A2.mp3", "intro") && !t.contains_key("a.mp3"));
+        remove(&mut t, "b.mp3", "epic");
+        assert!(!t.contains_key("b.mp3"), "empty lists are dropped");
+    }
+}

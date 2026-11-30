@@ -77,12 +77,12 @@ fn tools() -> Value {
         {
             "name": "list_tracks",
             "title": "List tracks",
-            "description": "Lists the songs in a Disc folder (including its subfolders), with each file's path, current name, and title/artist/album/track tags read from the file. Leave `folder` out for what's showing in Disc right now.",
+            "description": "Lists the songs in a Disc folder (including its subfolders), with each file's path, current name, title/artist/album/track tags read from the file, and the tags the user gave it in Disc (disc_tags). Leave `folder` out for what's showing in Disc right now.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "folder": { "type": "string", "description": "A folder key, name or path from list_folders; \"all\" for the whole library. Omit for the folder showing in Disc." },
-                    "search": { "type": "string", "description": "Only file names containing this text." },
+                    "search": { "type": "string", "description": "Only tracks whose file name or Disc tags contain this text." },
                     "offset": { "type": "integer", "minimum": 0, "description": "Skip this many (for paging)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "At most this many (default 200)." },
                     "tags": { "type": "boolean", "description": "Read title/artist/album tags from the files (default true)." }
