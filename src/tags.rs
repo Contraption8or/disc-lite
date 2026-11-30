@@ -81,6 +81,20 @@ pub fn summary(tags: &Tags, tracks: &[String]) -> Vec<(String, usize)> {
     out
 }
 
+/// How many songs have `tag`.
+pub fn count(tags: &Tags, tag: &str) -> usize {
+    let low = tag.to_lowercase();
+    tags.values().filter(|l| l.iter().any(|t| t.to_lowercase() == low)).count()
+}
+
+/// Removes `tag` from every song. Returns the songs that had it (for undo).
+pub fn delete_everywhere(tags: &mut Tags, tag: &str) -> Vec<String> {
+    let low = tag.to_lowercase();
+    let had: Vec<String> = tags.iter().filter(|(_, l)| l.iter().any(|t| t.to_lowercase() == low)).map(|(id, _)| id.clone()).collect();
+    remove_many(tags, &had, tag);
+    had
+}
+
 /// A file was renamed: its tags go with it.
 pub fn rename(tags: &mut Tags, old: &str, new: &str) {
     if let Some(list) = tags.remove(old) {
@@ -121,6 +135,24 @@ mod tests {
         remove_many(&mut t, &ids, "intro");
         assert_eq!(summary(&t, &ids), vec![("Epic".into(), 3), ("Lofi".into(), 1)]);
         assert_eq!(summary(&t, &["zzz".to_string()]), vec![]);
+    }
+
+    #[test]
+    fn delete_everywhere_and_put_back() {
+        let mut t = Tags::new();
+        add(&mut t, "a", "Epic, Intro");
+        add(&mut t, "b", "epic");
+        add(&mut t, "c", "Lofi");
+        assert_eq!(count(&t, "EPIC"), 2);
+        let had = delete_everywhere(&mut t, "epic");
+        assert_eq!(had, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(count(&t, "epic"), 0);
+        assert_eq!(t["a"], vec!["Intro".to_string()]);
+        assert!(!t.contains_key("b"), "b had only that tag");
+        assert_eq!(t["c"], vec!["Lofi".to_string()]);
+        // Undo = add it back to those songs.
+        add_many(&mut t, &had, "Epic");
+        assert_eq!(count(&t, "epic"), 2);
     }
 
     #[test]

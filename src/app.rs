@@ -13,18 +13,23 @@ use crate::waveform::Waveforms;
 use crate::widgets::{Confirm, ConfirmResult};
 use crate::{migrate, theme};
 
-/// One step of undo history (Ctrl+Z): removing/restoring tracks, and renames.
+/// One step of undo history (Ctrl+Z): removing/restoring tracks, renames,
+/// and deleting a tag everywhere.
 pub enum UndoStep {
     Removed(Vec<String>),
     Restored(Vec<String>),
     /// (old path, new path) per file. `by_claude` only changes the wording.
     Renamed { pairs: Vec<(PathBuf, PathBuf)>, by_claude: bool },
+    /// A tag deleted from every song, and the songs that had it.
+    TagDeleted { tag: String, tracks: Vec<String> },
 }
 
 /// What a pending confirmation will do if accepted.
 pub enum PendingConfirm {
     RemoveFolders(Vec<String>),
     DeleteTrack(TrackRef),
+    /// Delete this tag from every song.
+    DeleteTag(String),
     Update(crate::update::Release),
 }
 
@@ -709,6 +714,12 @@ impl DiscApp {
     pub fn undo_last(&mut self) {
         let Some(change) = self.undo.pop() else { return };
         let msg = match change {
+            UndoStep::TagDeleted { tag, tracks } => {
+                crate::tags::add_many(&mut self.settings.tags, &tracks, &tag);
+                self.tags_changed();
+                let n = tracks.len();
+                format!("Put \"{tag}\" back on {n} song{}", if n == 1 { "" } else { "s" })
+            }
             UndoStep::Renamed { pairs, by_claude } => {
                 // Newest first, so chains like A→B, B→C unwind cleanly.
                 let mut back = Vec::new();
@@ -822,6 +833,36 @@ impl DiscApp {
         if !tracks.is_empty() {
             self.tag_editor = Some(crate::ui_tags::TagEditor::new(tracks));
         }
+    }
+
+    /// Right-click a tag → Delete from All Songs…: asks first.
+    pub fn ask_delete_tag(&mut self, tag: &str) {
+        let n = crate::tags::count(&self.settings.tags, tag);
+        if n == 0 {
+            return;
+        }
+        let songs = if n == 1 { "1 song".to_string() } else { format!("all {n} songs") };
+        self.confirm = Some((
+            Confirm {
+                title: format!("Delete the tag \"{tag}\"?"),
+                message: format!(
+                    "It will be removed from {songs} that have it. The songs themselves aren't touched, and Ctrl+Z brings the tag back."
+                ),
+                confirm_label: "Delete Tag".into(),
+            },
+            PendingConfirm::DeleteTag(tag.to_string()),
+        ));
+    }
+
+    pub fn delete_tag_everywhere(&mut self, tag: &str) {
+        let tracks = crate::tags::delete_everywhere(&mut self.settings.tags, tag);
+        if tracks.is_empty() {
+            return;
+        }
+        let n = tracks.len();
+        self.undo.push(UndoStep::TagDeleted { tag: tag.to_string(), tracks });
+        self.tags_changed();
+        self.show_toast(format!("Deleted \"{tag}\" from {n} song{}  ·  Ctrl+Z to undo", if n == 1 { "" } else { "s" }));
     }
 
     /// Clicking a tag chip: search for that tag.
@@ -1116,6 +1157,7 @@ impl DiscApp {
                     match action {
                         PendingConfirm::RemoveFolders(ids) => self.remove_folders(&ids),
                         PendingConfirm::DeleteTrack(t) => self.delete_track(&t),
+                        PendingConfirm::DeleteTag(tag) => self.delete_tag_everywhere(&tag),
                         PendingConfirm::Update(rel) => self.updater.install(ctx, rel),
                     }
                 }
@@ -1198,8 +1240,9 @@ impl eframe::App for DiscApp {
         crate::ui_sidebar::show(self, ui, &ctx);
         crate::ui_tracks::show(self, ui, &ctx, frame);
 
-        self.handle_confirm(&ctx);
+        // The tag dialog first, so a confirmation it asks for draws on top.
         crate::ui_tags::show(self, &ctx);
+        self.handle_confirm(&ctx);
         self.handle_update(&ctx);
         self.draw_toast(&ctx);
         self.rebuild_if_needed();

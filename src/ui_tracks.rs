@@ -33,6 +33,7 @@ enum Action {
     Select { id: String, ctrl: bool, shift: bool },
     SelectNone,
     SearchTag(String),
+    AskDeleteTag(String),
 }
 
 fn view_title(app: &DiscApp) -> String {
@@ -300,11 +301,14 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
                 if let Some(tags) = app.settings.tags.get(&t.id).cloned() {
                     let y = inner.center().y + 2.0 + 8.0;
                     let max_x = info_left + info_w * 0.7;
-                    let (clicked, end) = crate::ui_tags::row_chips(ui, &tags, x, y, max_x, &t.id);
-                    if let Some(tag) = clicked {
+                    let ev = crate::ui_tags::row_chips(ui, &tags, x, y, max_x, &t.id);
+                    if let Some(tag) = ev.search {
                         actions.push(Action::SearchTag(tag));
                     }
-                    x = end + 6.0;
+                    if let Some(tag) = ev.delete {
+                        actions.push(Action::AskDeleteTag(tag));
+                    }
+                    x = ev.end_x + 6.0;
                 }
                 let p = ui.painter();
                 let col = if missing { theme::DANGER() } else { theme::TEXT3() };
@@ -492,6 +496,7 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
             Action::Select { id, ctrl, shift } => app.select_track(&id, ctrl, shift),
             Action::SelectNone => app.track_sel.clear(),
             Action::SearchTag(tag) => app.search_tag(&tag),
+            Action::AskDeleteTag(tag) => app.ask_delete_tag(&tag),
             Action::RemoveFromDisc(t) => app.remove_track_from_disc(&t),
             Action::Restore(id) => app.restore_tracks(vec![id]),
             Action::AskDelete(t) => {

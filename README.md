@@ -42,10 +42,11 @@ quarter of a second, and a fraction of the Electron version's memory.
   songs at once, select them (click, Ctrl+click, Shift+click, or Ctrl+A)
   and use *Tag N Songs* in the toolbar or right-click → *Edit Tags for N
   Songs…*; tags only some of them have show a count, and clicking one adds
-  it to the rest.
+  it to the rest. Right-click any tag chip → *Delete "tag" from All
+  Songs…* to get rid of a tag everywhere (`Ctrl+Z` brings it back).
 - **Search** across all music, by file name or tag. Drop audio files onto the window (or use
   *Import*) to copy them into the folder you're viewing.
-- Keys: `Space` play/pause · `←`/`→` seek 5s · `↑`/`↓` volume · `S` shuffle · `L` loop · `Ctrl+Z` undo (remove, restore, rename) ·
+- Keys: `Space` play/pause · `←`/`→` seek 5s · `↑`/`↓` volume · `S` shuffle · `L` loop · `Ctrl+Z` undo (remove, restore, rename, delete tag) ·
   `Ctrl+F` or `/` search · in the track list: `Ctrl+A` select all, `Esc` clear selection · in the folder column: `Delete` remove selected,
   `Ctrl+A` select all, `Esc` clear selection.
 

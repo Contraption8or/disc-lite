@@ -58,6 +58,7 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
     let mut remove: Option<String> = None;
     let mut add: Option<String> = None;
     let mut close = false;
+    let mut delete_all: Option<String> = None;
 
     let frame = egui::Frame::new()
         .fill(theme::BG_PANEL_ALT())
@@ -113,6 +114,7 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
                         }
                         let x_lit = if on_all { body_hovered } else { x_hovered };
                         draw_x(p, xc, if x_lit { theme::TEXT() } else { theme::TEXT3() });
+                        tag_menu(&body, t, &mut delete_all);
                         if on_all {
                             let tip = if total == 1 { "Remove this tag".to_string() } else { format!("Remove from all {total} songs") };
                             if body.on_hover_text(tip).clicked() {
@@ -175,6 +177,7 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
                         }
                         p.rect_stroke(r, CHIP_H / 2.0, Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
                         p.text(pos2(r.left() + 9.0, r.center().y), Align2::LEFT_CENTER, format!("+ {t}"), font.clone(), theme::TEXT2());
+                        tag_menu(&resp, t, &mut delete_all);
                         if resp.clicked() {
                             add = Some(t.clone());
                         }
@@ -187,9 +190,17 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
                 if widgets::button(ui, "Done", ButtonKind::Primary, true, None).clicked() {
                     close = true;
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new("Right-click a tag to delete it from every song.").font(theme::font(11.5)).color(theme::TEXT3()),
+                    );
+                });
             });
         });
 
+    if let Some(t) = delete_all {
+        app.ask_delete_tag(&t);
+    }
     if let Some(t) = remove {
         app.remove_tag(&ids, &t);
     }
@@ -211,12 +222,12 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
 
 /// Draws a track's tags as small chips from `x` along the baseline row
 /// `y_center`, stopping before `max_x` ("+N" for the rest). Returns the tag
-/// that was clicked, if any, and where the chips ended.
-pub fn row_chips(ui: &mut egui::Ui, tags: &[String], x: f32, y_center: f32, max_x: f32, salt: &str) -> (Option<String>, f32) {
+/// that was clicked (or right-clicked → delete), and where the chips ended.
+pub fn row_chips(ui: &mut egui::Ui, tags: &[String], x: f32, y_center: f32, max_x: f32, salt: &str) -> ChipEvents {
     let font = theme::font(11.0);
     let h = 17.0;
     let mut x = x;
-    let mut clicked = None;
+    let mut ev = ChipEvents::default();
     for (i, t) in tags.iter().enumerate() {
         let w = ui.painter().layout_no_wrap(t.clone(), font.clone(), Color32::WHITE).size().x + 12.0;
         let rest = tags.len() - i;
@@ -235,10 +246,35 @@ pub fn row_chips(ui: &mut egui::Ui, tags: &[String], x: f32, y_center: f32, max_
         let p = ui.painter();
         p.rect_filled(r, h / 2.0, if resp.hovered() { theme::BG_ACTIVE() } else { theme::BG_HOVER() });
         p.text(r.center(), Align2::CENTER_CENTER, t, font.clone(), if resp.hovered() { theme::TEXT() } else { theme::TEXT2() });
-        if resp.on_hover_text(format!("Show everything tagged \"{t}\"")).clicked() {
-            clicked = Some(t.clone());
+        let resp = resp.on_hover_text(format!("Show everything tagged \"{t}\"  ·  right-click for more"));
+        tag_menu(&resp, t, &mut ev.delete);
+        if resp.clicked() {
+            ev.search = Some(t.clone());
         }
         x += w + 4.0;
     }
-    (clicked, x - 4.0)
+    ev.end_x = x - 4.0;
+    ev
+}
+
+/// What happened to a row's tag chips this frame.
+#[derive(Default)]
+pub struct ChipEvents {
+    /// Clicked: search for this tag.
+    pub search: Option<String>,
+    /// Right-click → Delete from All Songs.
+    pub delete: Option<String>,
+    /// Where the chips ended (x).
+    pub end_x: f32,
+}
+
+/// Right-click menu on any tag chip: delete it from every song.
+fn tag_menu(resp: &egui::Response, tag: &str, delete: &mut Option<String>) {
+    widgets::context_menu(resp, |ui| {
+        ui.set_min_width(200.0);
+        if ui.button(egui::RichText::new(format!("Delete \u{201c}{tag}\u{201d} from All Songs\u{2026}")).color(theme::DANGER())).clicked() {
+            *delete = Some(tag.to_string());
+            ui.close();
+        }
+    });
 }
