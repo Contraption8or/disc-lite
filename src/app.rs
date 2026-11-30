@@ -22,6 +22,8 @@ pub enum UndoStep {
     Renamed { pairs: Vec<(PathBuf, PathBuf)>, by_claude: bool },
     /// A tag deleted from every song, and the songs that had it.
     TagDeleted { tag: String, tracks: Vec<String> },
+    /// A tag renamed everywhere: each affected song's tags from before.
+    TagsEdited { before: crate::tags::Before, what: String },
 }
 
 /// What a pending confirmation will do if accepted.
@@ -99,6 +101,8 @@ pub struct DiscApp {
     pub renaming: Option<(String, String)>,
     /// The Edit Tags dialog, while open.
     pub tag_editor: Option<crate::ui_tags::TagEditor>,
+    /// The Rename Tag dialog, while open.
+    pub tag_rename: Option<crate::ui_tags::TagRename>,
     /// Selected songs in the track list (by id), and where a Shift+click
     /// range starts.
     pub track_sel: HashSet<String>,
@@ -178,6 +182,7 @@ impl DiscApp {
             titlebar_theme: None,
             renaming: None,
             tag_editor: None,
+            tag_rename: None,
             track_sel: HashSet::new(),
             track_anchor: None,
             renaming_focus_requested: false,
@@ -714,6 +719,11 @@ impl DiscApp {
     pub fn undo_last(&mut self) {
         let Some(change) = self.undo.pop() else { return };
         let msg = match change {
+            UndoStep::TagsEdited { before, what } => {
+                crate::tags::restore(&mut self.settings.tags, before);
+                self.tags_changed();
+                format!("Undid {what}")
+            }
             UndoStep::TagDeleted { tag, tracks } => {
                 crate::tags::add_many(&mut self.settings.tags, &tracks, &tag);
                 self.tags_changed();
@@ -833,6 +843,37 @@ impl DiscApp {
         if !tracks.is_empty() {
             self.tag_editor = Some(crate::ui_tags::TagEditor::new(tracks));
         }
+    }
+
+    /// Right-click a tag → Rename…: opens the Rename Tag dialog.
+    pub fn start_rename_tag(&mut self, tag: &str) {
+        if crate::tags::count(&self.settings.tags, tag) > 0 {
+            self.tag_rename = Some(crate::ui_tags::TagRename::new(tag));
+        }
+    }
+
+    /// Renames a tag on every song (merging into an existing tag of that
+    /// name). Ctrl+Z undoes it.
+    pub fn rename_tag_everywhere(&mut self, old: &str, raw: &str) {
+        let Some((new, merged)) = crate::tags::rename_target(&self.settings.tags, old, raw) else { return };
+        let before = crate::tags::rename_everywhere(&mut self.settings.tags, old, raw);
+        if before.is_empty() {
+            return;
+        }
+        let n = before.len();
+        let songs = format!("{n} song{}", if n == 1 { "" } else { "s" });
+        let what = if merged { format!("merging \"{old}\" into \"{new}\"") } else { format!("renaming \"{old}\" to \"{new}\"") };
+        self.undo.push(UndoStep::TagsEdited { before, what });
+        // A search for the old name follows it.
+        if self.search.trim().trim_start_matches('#').eq_ignore_ascii_case(old) {
+            self.search = new.clone();
+        }
+        self.tags_changed();
+        self.show_toast(if merged {
+            format!("Merged \"{old}\" into \"{new}\" on {songs}  ·  Ctrl+Z to undo")
+        } else {
+            format!("Renamed \"{old}\" to \"{new}\" on {songs}  ·  Ctrl+Z to undo")
+        });
     }
 
     /// Right-click a tag → Delete from All Songs…: asks first.
@@ -1074,7 +1115,7 @@ impl DiscApp {
         }
         // Track list selection (the folder column has its own Ctrl+A / Esc
         // while it was the last thing clicked).
-        if !typing && !self.sb.focused && self.confirm.is_none() && self.tag_editor.is_none() {
+        if !typing && !self.sb.focused && self.confirm.is_none() && self.tag_editor.is_none() && self.tag_rename.is_none() {
             let (all, esc) = ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::A), i.key_pressed(egui::Key::Escape)));
             if all {
                 self.select_all_tracks();
@@ -1242,6 +1283,7 @@ impl eframe::App for DiscApp {
 
         // The tag dialog first, so a confirmation it asks for draws on top.
         crate::ui_tags::show(self, &ctx);
+        crate::ui_tags::show_rename(self, &ctx);
         self.handle_confirm(&ctx);
         self.handle_update(&ctx);
         self.draw_toast(&ctx);

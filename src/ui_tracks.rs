@@ -33,7 +33,7 @@ enum Action {
     Select { id: String, ctrl: bool, shift: bool },
     SelectNone,
     SearchTag(String),
-    AskDeleteTag(String),
+    TagMenu(crate::ui_tags::TagPick),
 }
 
 fn view_title(app: &DiscApp) -> String {
@@ -305,8 +305,8 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
                     if let Some(tag) = ev.search {
                         actions.push(Action::SearchTag(tag));
                     }
-                    if let Some(tag) = ev.delete {
-                        actions.push(Action::AskDeleteTag(tag));
+                    if let Some(p) = ev.pick {
+                        actions.push(Action::TagMenu(p));
                     }
                     x = ev.end_x + 6.0;
                 }
@@ -496,7 +496,7 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
             Action::Select { id, ctrl, shift } => app.select_track(&id, ctrl, shift),
             Action::SelectNone => app.track_sel.clear(),
             Action::SearchTag(tag) => app.search_tag(&tag),
-            Action::AskDeleteTag(tag) => app.ask_delete_tag(&tag),
+            Action::TagMenu(p) => p.apply(app),
             Action::RemoveFromDisc(t) => app.remove_track_from_disc(&t),
             Action::Restore(id) => app.restore_tracks(vec![id]),
             Action::AskDelete(t) => {

@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "disc-lite"
-version = "2.11.0"
+version = "2.12.0"
 dependencies = [
  "crossbeam-channel",
  "dirs",

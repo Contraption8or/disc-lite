@@ -58,7 +58,7 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
     let mut remove: Option<String> = None;
     let mut add: Option<String> = None;
     let mut close = false;
-    let mut delete_all: Option<String> = None;
+    let mut picked: Option<TagPick> = None;
 
     let frame = egui::Frame::new()
         .fill(theme::BG_PANEL_ALT())
@@ -114,7 +114,7 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
                         }
                         let x_lit = if on_all { body_hovered } else { x_hovered };
                         draw_x(p, xc, if x_lit { theme::TEXT() } else { theme::TEXT3() });
-                        tag_menu(&body, t, &mut delete_all);
+                        tag_menu(&body, t, &mut picked);
                         if on_all {
                             let tip = if total == 1 { "Remove this tag".to_string() } else { format!("Remove from all {total} songs") };
                             if body.on_hover_text(tip).clicked() {
@@ -177,7 +177,7 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
                         }
                         p.rect_stroke(r, CHIP_H / 2.0, Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
                         p.text(pos2(r.left() + 9.0, r.center().y), Align2::LEFT_CENTER, format!("+ {t}"), font.clone(), theme::TEXT2());
-                        tag_menu(&resp, t, &mut delete_all);
+                        tag_menu(&resp, t, &mut picked);
                         if resp.clicked() {
                             add = Some(t.clone());
                         }
@@ -192,14 +192,14 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(
-                        egui::RichText::new("Right-click a tag to delete it from every song.").font(theme::font(11.5)).color(theme::TEXT3()),
+                        egui::RichText::new("Right-click a tag to rename or delete it everywhere.").font(theme::font(11.5)).color(theme::TEXT3()),
                     );
                 });
             });
         });
 
-    if let Some(t) = delete_all {
-        app.ask_delete_tag(&t);
+    if let Some(p) = picked {
+        p.apply(app);
     }
     if let Some(t) = remove {
         app.remove_tag(&ids, &t);
@@ -247,7 +247,7 @@ pub fn row_chips(ui: &mut egui::Ui, tags: &[String], x: f32, y_center: f32, max_
         p.rect_filled(r, h / 2.0, if resp.hovered() { theme::BG_ACTIVE() } else { theme::BG_HOVER() });
         p.text(r.center(), Align2::CENTER_CENTER, t, font.clone(), if resp.hovered() { theme::TEXT() } else { theme::TEXT2() });
         let resp = resp.on_hover_text(format!("Show everything tagged \"{t}\"  ·  right-click for more"));
-        tag_menu(&resp, t, &mut ev.delete);
+        tag_menu(&resp, t, &mut ev.pick);
         if resp.clicked() {
             ev.search = Some(t.clone());
         }
@@ -262,19 +262,140 @@ pub fn row_chips(ui: &mut egui::Ui, tags: &[String], x: f32, y_center: f32, max_
 pub struct ChipEvents {
     /// Clicked: search for this tag.
     pub search: Option<String>,
-    /// Right-click → Delete from All Songs.
-    pub delete: Option<String>,
+    /// Something picked from a chip's right-click menu.
+    pub pick: Option<TagPick>,
     /// Where the chips ended (x).
     pub end_x: f32,
 }
 
-/// Right-click menu on any tag chip: delete it from every song.
-fn tag_menu(resp: &egui::Response, tag: &str, delete: &mut Option<String>) {
+/// The right-click menu on a tag chip.
+pub enum TagPick {
+    Rename(String),
+    Delete(String),
+}
+
+impl TagPick {
+    pub fn apply(self, app: &mut DiscApp) {
+        match self {
+            TagPick::Rename(t) => app.start_rename_tag(&t),
+            TagPick::Delete(t) => app.ask_delete_tag(&t),
+        }
+    }
+}
+
+/// Right-click menu on any tag chip: rename it or delete it, everywhere.
+fn tag_menu(resp: &egui::Response, tag: &str, pick: &mut Option<TagPick>) {
     widgets::context_menu(resp, |ui| {
         ui.set_min_width(200.0);
+        if ui.button(format!("Rename \u{201c}{tag}\u{201d}\u{2026}")).clicked() {
+            *pick = Some(TagPick::Rename(tag.to_string()));
+            ui.close();
+        }
         if ui.button(egui::RichText::new(format!("Delete \u{201c}{tag}\u{201d} from All Songs\u{2026}")).color(theme::DANGER())).clicked() {
-            *delete = Some(tag.to_string());
+            *pick = Some(TagPick::Delete(tag.to_string()));
             ui.close();
         }
     });
+}
+
+/// The Rename Tag dialog's state.
+pub struct TagRename {
+    pub old: String,
+    pub input: String,
+    pub focus_requested: bool,
+}
+
+impl TagRename {
+    pub fn new(old: &str) -> Self {
+        Self { old: old.to_string(), input: old.to_string(), focus_requested: false }
+    }
+}
+
+/// Shows the Rename Tag dialog while `app.tag_rename` is set.
+pub fn show_rename(app: &mut DiscApp, ctx: &egui::Context) {
+    let Some(st) = &app.tag_rename else { return };
+    let old = st.old.clone();
+    let n = crate::tags::count(&app.settings.tags, &old);
+    let target = crate::tags::rename_target(&app.settings.tags, &old, &st.input);
+    let mut submit = false;
+    let mut cancel = false;
+
+    let frame = egui::Frame::new()
+        .fill(theme::BG_PANEL_ALT())
+        .stroke(Stroke::new(1.0, theme::BORDER()))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(20));
+    let resp = egui::Modal::new(Id::new("tag-rename"))
+        .frame(frame)
+        .backdrop_color(Color32::from_black_alpha(150))
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.label(egui::RichText::new(format!("Rename \u{201c}{old}\u{201d}")).font(theme::font_semibold(16.0)).color(theme::TEXT()));
+            let songs = if n == 1 { "1 song".to_string() } else { format!("{n} songs") };
+            ui.label(egui::RichText::new(format!("On {songs}. The new name applies to all of them.")).font(theme::font(12.5)).color(theme::TEXT3()));
+            ui.add_space(8.0);
+
+            let st = app.tag_rename.as_mut().unwrap();
+            let (br, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+            let edit_id = Id::new("tag-rename-input");
+            let focused = ctx.memory(|m| m.has_focus(edit_id));
+            ui.painter().rect_filled(br, 7.0, theme::BG_PANEL());
+            ui.painter().rect_stroke(br, 7.0, Stroke::new(1.0, if focused { theme::TEXT3() } else { theme::BORDER() }), StrokeKind::Inside);
+            let r = ui.put(
+                br.shrink2(vec2(10.0, 4.0)),
+                egui::TextEdit::singleline(&mut st.input)
+                    .id(edit_id)
+                    .frame(egui::Frame::NONE)
+                    .font(theme::font(13.0))
+                    .vertical_align(egui::Align::Center),
+            );
+            if !st.focus_requested {
+                st.focus_requested = true;
+                r.request_focus();
+                // Start with the whole name selected, ready to type over.
+                if let Some(mut s) = egui::TextEdit::load_state(ctx, edit_id) {
+                    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(st.input.chars().count()));
+                    s.cursor.set_char_range(Some(all));
+                    s.store(ctx, edit_id);
+                }
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                submit = true;
+            }
+
+            // Say when this will merge two tags.
+            if let Some((name, true)) = &target {
+                let theirs = crate::tags::count(&app.settings.tags, name);
+                let s = if theirs == 1 { "1 song".to_string() } else { format!("{theirs} songs") };
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new(format!("\u{201c}{name}\u{201d} already exists ({s}), so the two tags will be merged."))
+                        .font(theme::font(12.0))
+                        .color(theme::TEXT2()),
+                );
+            }
+
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if matches!(target, Some((_, true))) { "Merge" } else { "Rename" };
+                if widgets::button(ui, label, ButtonKind::Primary, target.is_some(), None).clicked() {
+                    submit = true;
+                }
+                if widgets::button(ui, "Cancel", ButtonKind::Ghost, true, None).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+
+    if submit && target.is_some() {
+        if let Some(st) = app.tag_rename.take() {
+            app.rename_tag_everywhere(&st.old, &st.input);
+        }
+    } else if submit && target.is_none() {
+        // Enter with nothing changed: just close.
+        app.tag_rename = None;
+    } else if cancel || resp.should_close() {
+        app.tag_rename = None;
+    }
 }

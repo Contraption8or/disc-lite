@@ -95,6 +95,59 @@ pub fn delete_everywhere(tags: &mut Tags, tag: &str) -> Vec<String> {
     had
 }
 
+/// Each song's tag list before an edit, for undo.
+pub type Before = Vec<(String, Vec<String>)>;
+
+/// The name a tag would get if renamed to `raw`: tidied, and if another tag
+/// already has that name (in any case), that tag's spelling — the two merge.
+/// None if it's empty or wouldn't change anything.
+pub fn rename_target(tags: &Tags, old: &str, raw: &str) -> Option<(String, bool)> {
+    let new = normalize(raw)?;
+    if new == old {
+        return None;
+    }
+    let other = tags
+        .values()
+        .flatten()
+        .find(|t| t.to_lowercase() == new.to_lowercase() && t.to_lowercase() != old.to_lowercase())
+        .cloned();
+    match other {
+        Some(existing) => Some((existing, true)),
+        None => Some((new, false)),
+    }
+}
+
+/// Renames `old` to `raw` on every song (merging into an existing tag of
+/// that name). Returns the songs' lists from before, for undo; empty if
+/// nothing changed.
+pub fn rename_everywhere(tags: &mut Tags, old: &str, raw: &str) -> Before {
+    let Some((new, _)) = rename_target(tags, old, raw) else { return Vec::new() };
+    let (old_l, new_l) = (old.to_lowercase(), new.to_lowercase());
+    let mut before = Vec::new();
+    for (id, list) in tags.iter_mut() {
+        let Some(i) = list.iter().position(|t| t.to_lowercase() == old_l) else { continue };
+        before.push((id.clone(), list.clone()));
+        if list.iter().enumerate().any(|(j, t)| j != i && t.to_lowercase() == new_l) {
+            // Already has the tag it's merging into.
+            list.remove(i);
+        } else {
+            list[i] = new.clone();
+        }
+    }
+    before
+}
+
+/// Puts songs' tag lists back as they were (undo).
+pub fn restore(tags: &mut Tags, before: Before) {
+    for (id, list) in before {
+        if list.is_empty() {
+            tags.remove(&id);
+        } else {
+            tags.insert(id, list);
+        }
+    }
+}
+
 /// A file was renamed: its tags go with it.
 pub fn rename(tags: &mut Tags, old: &str, new: &str) {
     if let Some(list) = tags.remove(old) {
@@ -153,6 +206,38 @@ mod tests {
         // Undo = add it back to those songs.
         add_many(&mut t, &had, "Epic");
         assert_eq!(count(&t, "epic"), 2);
+    }
+
+    #[test]
+    fn rename_everywhere_renames_merges_and_undoes() {
+        let mut t = Tags::new();
+        add(&mut t, "a", "epic, Intro");
+        add(&mut t, "b", "epic");
+        add(&mut t, "c", "Big");
+        add(&mut t, "d", "Big, epic");
+        let original = t.clone();
+
+        // Nothing to do.
+        assert_eq!(rename_target(&t, "epic", " epic "), None);
+        assert_eq!(rename_target(&t, "epic", "#"), None);
+        // Case-only rename is a plain rename, not a merge with itself.
+        assert_eq!(rename_target(&t, "epic", "Epic"), Some(("Epic".into(), false)));
+        // Renaming to an existing tag (any case) merges into its spelling.
+        assert_eq!(rename_target(&t, "epic", "big"), Some(("Big".into(), true)));
+
+        let before = rename_everywhere(&mut t, "epic", "Epic");
+        assert_eq!(before.len(), 3);
+        assert_eq!(t["a"], vec!["Epic".to_string(), "Intro".to_string()], "keeps its position");
+
+        let before2 = rename_everywhere(&mut t, "Epic", "big");
+        assert_eq!(t["a"], vec!["Big".to_string(), "Intro".to_string()]);
+        assert_eq!(t["b"], vec!["Big".to_string()]);
+        assert_eq!(t["d"], vec!["Big".to_string()], "no duplicate after merging");
+        assert_eq!(count(&t, "big"), 4);
+
+        restore(&mut t, before2);
+        restore(&mut t, before);
+        assert_eq!(t, original);
     }
 
     #[test]
