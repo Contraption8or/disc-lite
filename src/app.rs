@@ -94,6 +94,10 @@ pub struct DiscApp {
     pub renaming: Option<(String, String)>,
     /// The Edit Tags dialog, while open.
     pub tag_editor: Option<crate::ui_tags::TagEditor>,
+    /// Selected songs in the track list (by id), and where a Shift+click
+    /// range starts.
+    pub track_sel: HashSet<String>,
+    pub track_anchor: Option<String>,
     pub renaming_focus_requested: bool,
     pub confirm: Option<(Confirm, PendingConfirm)>,
     pub toast: Option<(String, Instant)>,
@@ -169,6 +173,8 @@ impl DiscApp {
             titlebar_theme: None,
             renaming: None,
             tag_editor: None,
+            track_sel: HashSet::new(),
+            track_anchor: None,
             renaming_focus_requested: false,
             confirm: None,
             toast: if imported {
@@ -326,6 +332,11 @@ impl DiscApp {
                 self.model.node_tracks(&self.active)
             };
             sort_tracks(&mut self.view, &self.settings.sort, self.settings.sort_desc);
+            // Selected songs that are no longer listed drop out of the selection.
+            if !self.track_sel.is_empty() {
+                let shown: HashSet<&String> = self.view.iter().map(|t| &t.id).collect();
+                self.track_sel.retain(|id| shown.contains(id));
+            }
             self.publish_to_claude();
         }
     }
@@ -759,15 +770,58 @@ impl DiscApp {
         self.view_dirty = true;
     }
 
-    pub fn add_tags(&mut self, id: &str, raw: &str) {
-        if crate::tags::add(&mut self.settings.tags, id, raw) > 0 {
+    pub fn add_tags(&mut self, ids: &[String], raw: &str) {
+        if crate::tags::add_many(&mut self.settings.tags, ids, raw) > 0 {
             self.tags_changed();
         }
     }
 
-    pub fn remove_tag(&mut self, id: &str, tag: &str) {
-        crate::tags::remove(&mut self.settings.tags, id, tag);
+    pub fn remove_tag(&mut self, ids: &[String], tag: &str) {
+        crate::tags::remove_many(&mut self.settings.tags, ids, tag);
         self.tags_changed();
+    }
+
+    /// The selected songs, in list order.
+    pub fn selected_tracks(&self) -> Vec<TrackRef> {
+        self.view.iter().filter(|t| self.track_sel.contains(&t.id)).cloned().collect()
+    }
+
+    /// Clicking a row: plain = just this one, Ctrl = toggle it, Shift = the
+    /// range from the last plain/Ctrl-clicked row.
+    pub fn select_track(&mut self, id: &str, ctrl: bool, shift: bool) {
+        let pos = |app: &Self, id: &str| app.view.iter().position(|t| t.id == id);
+        if shift {
+            if let (Some(a), Some(b)) = (self.track_anchor.as_deref().and_then(|a| pos(self, a)), pos(self, id)) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                if !ctrl {
+                    self.track_sel.clear();
+                }
+                for t in &self.view[lo..=hi] {
+                    self.track_sel.insert(t.id.clone());
+                }
+                return;
+            }
+        }
+        if ctrl {
+            if !self.track_sel.remove(id) {
+                self.track_sel.insert(id.to_string());
+            }
+        } else {
+            self.track_sel.clear();
+            self.track_sel.insert(id.to_string());
+        }
+        self.track_anchor = Some(id.to_string());
+    }
+
+    pub fn select_all_tracks(&mut self) {
+        self.track_sel = self.view.iter().map(|t| t.id.clone()).collect();
+    }
+
+    /// Opens the Edit Tags dialog for these songs.
+    pub fn edit_tags(&mut self, tracks: Vec<TrackRef>) {
+        if !tracks.is_empty() {
+            self.tag_editor = Some(crate::ui_tags::TagEditor::new(tracks));
+        }
     }
 
     /// Clicking a tag chip: search for that tag.
@@ -976,6 +1030,16 @@ impl DiscApp {
         let l_key = ctx.input(|i| !typing && !i.modifiers.command && i.key_pressed(egui::Key::L));
         if l_key {
             self.toggle_loop();
+        }
+        // Track list selection (the folder column has its own Ctrl+A / Esc
+        // while it was the last thing clicked).
+        if !typing && !self.sb.focused && self.confirm.is_none() && self.tag_editor.is_none() {
+            let (all, esc) = ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::A), i.key_pressed(egui::Key::Escape)));
+            if all {
+                self.select_all_tracks();
+            } else if esc {
+                self.track_sel.clear();
+            }
         }
         let (focus_search, space, left, right, up, down, s_key) = ctx.input(|i| {
             let ctrl_f = i.modifiers.command && i.key_pressed(egui::Key::F);

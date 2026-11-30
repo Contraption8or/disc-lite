@@ -38,11 +38,15 @@ quarter of a second, and a fraction of the Electron version's memory.
   track.
 - **Tags**: right-click a song → *Edit Tags…* to label it ("epic", "intro",
   ...). Tags show as small chips on the row; click one to see everything
-  with that tag. Tags follow a file when it is renamed.
+  with that tag. Tags follow a file when it is renamed. To tag several
+  songs at once, select them (click, Ctrl+click, Shift+click, or Ctrl+A)
+  and use *Tag N Songs* in the toolbar or right-click → *Edit Tags for N
+  Songs…*; tags only some of them have show a count, and clicking one adds
+  it to the rest.
 - **Search** across all music, by file name or tag. Drop audio files onto the window (or use
   *Import*) to copy them into the folder you're viewing.
 - Keys: `Space` play/pause · `←`/`→` seek 5s · `↑`/`↓` volume · `S` shuffle · `L` loop · `Ctrl+Z` undo (remove, restore, rename) ·
-  `Ctrl+F` or `/` search · in the folder column: `Delete` remove selected,
+  `Ctrl+F` or `/` search · in the track list: `Ctrl+A` select all, `Esc` clear selection · in the folder column: `Delete` remove selected,
   `Ctrl+A` select all, `Esc` clear selection.
 
 **Themes**: the small palette icon next to the version number (bottom of

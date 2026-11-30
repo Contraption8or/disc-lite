@@ -29,6 +29,9 @@ enum Action {
     Restore(String),
     AskDelete(TrackRef),
     EditTags(TrackRef),
+    EditSelectedTags,
+    Select { id: String, ctrl: bool, shift: bool },
+    SelectNone,
     SearchTag(String),
 }
 
@@ -113,6 +116,16 @@ fn toolbar(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         }
     }
     sort_menu(app, &mut right);
+    // With several songs selected, tagging them is one click away.
+    let n_sel = app.track_sel.len();
+    if n_sel > 1
+        && widgets::button(&mut right, &format!("Tag {n_sel} Songs"), ButtonKind::Ghost, true, None)
+            .on_hover_text("Add or remove tags on all the selected songs (Esc clears the selection)")
+            .clicked()
+    {
+        let sel = app.selected_tracks();
+        app.edit_tags(sel);
+    }
     right.add_space(6.0);
 
     let search_w = 240.0f32.min((right.available_width() - 160.0).max(120.0));
@@ -189,12 +202,20 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
             let renaming = app.renaming.as_ref().is_some_and(|(id, _)| *id == t.id);
             let inner = rect.shrink2(vec2(0.0, 3.0));
 
+            let selected = app.track_sel.contains(&t.id);
             {
                 let p = ui.painter();
                 if is_current {
                     p.rect_filled(inner, 8.0, theme::ROW_CURRENT());
+                } else if selected {
+                    p.rect_filled(inner, 8.0, theme::BG_ACTIVE());
                 } else if hovered {
                     p.rect_filled(inner, 8.0, theme::ROW_HOVER());
+                }
+                // Selected rows also get an outline, so a selected current
+                // track still reads as selected.
+                if selected {
+                    p.rect_stroke(inner, 8.0, Stroke::new(1.0, theme::TEXT3()), StrokeKind::Inside);
                 }
             }
 
@@ -366,10 +387,34 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
             if row_resp.double_clicked() && can_play {
                 actions.push(Action::PlayFromStart(t.clone()));
             }
+            // Click selects (Ctrl toggles, Shift selects a range).
+            if row_resp.clicked() {
+                let m = ui.input(|i| i.modifiers);
+                actions.push(Action::Select { id: t.id.clone(), ctrl: m.command, shift: m.shift });
+            }
+            // Right-clicking a song outside the selection selects just it,
+            // like Explorer; right-clicking inside acts on all of them.
+            if row_resp.secondary_clicked() && !selected {
+                actions.push(Action::Select { id: t.id.clone(), ctrl: false, shift: false });
+            }
+            let multi = selected && app.track_sel.len() > 1;
+            let sel_count = app.track_sel.len();
             let tc = t.clone();
             let removed_view = app.active == "removed";
             crate::widgets::context_menu(&row_resp, |ui| {
                 ui.set_min_width(180.0);
+                if multi {
+                    if ui.button(format!("Edit Tags for {sel_count} Songs…")).clicked() {
+                        actions.push(Action::EditSelectedTags);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Select None").clicked() {
+                        actions.push(Action::SelectNone);
+                        ui.close();
+                    }
+                    return;
+                }
                 if ui.button("Rename").clicked() {
                     actions.push(Action::StartRename(tc.clone()));
                     ui.close();
@@ -439,7 +484,13 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
                 app.show_toast("Copied file path");
             }
             Action::Reveal(t) => crate::library::reveal_in_explorer(&t.path),
-            Action::EditTags(t) => app.tag_editor = Some(crate::ui_tags::TagEditor::new(t)),
+            Action::EditTags(t) => app.edit_tags(vec![t]),
+            Action::EditSelectedTags => {
+                let sel = app.selected_tracks();
+                app.edit_tags(sel);
+            }
+            Action::Select { id, ctrl, shift } => app.select_track(&id, ctrl, shift),
+            Action::SelectNone => app.track_sel.clear(),
             Action::SearchTag(tag) => app.search_tag(&tag),
             Action::RemoveFromDisc(t) => app.remove_track_from_disc(&t),
             Action::Restore(id) => app.restore_tracks(vec![id]),

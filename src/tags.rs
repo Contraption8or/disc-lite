@@ -53,6 +53,34 @@ pub fn remove(tags: &mut Tags, track: &str, tag: &str) {
     }
 }
 
+/// Adds tags to several tracks. Returns how many (track, tag) pairs were new.
+pub fn add_many(tags: &mut Tags, tracks: &[String], raw: &str) -> usize {
+    tracks.iter().map(|t| add(tags, t, raw)).sum()
+}
+
+pub fn remove_many(tags: &mut Tags, tracks: &[String], tag: &str) {
+    for t in tracks {
+        remove(tags, t, tag);
+    }
+}
+
+/// The tags on any of `tracks`, with how many of them have each (for the
+/// multi-song editor: n == tracks.len() means "on all"). Most common first.
+pub fn summary(tags: &Tags, tracks: &[String]) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for t in tracks {
+        for tag in tags.get(t).into_iter().flatten() {
+            match out.iter_mut().find(|(x, _)| x.to_lowercase() == tag.to_lowercase()) {
+                Some(e) => e.1 += 1,
+                None => out.push((tag.clone(), 1)),
+            }
+        }
+    }
+    // Stable: equal counts keep first-seen order.
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out
+}
+
 /// A file was renamed: its tags go with it.
 pub fn rename(tags: &mut Tags, old: &str, new: &str) {
     if let Some(list) = tags.remove(old) {
@@ -81,6 +109,19 @@ pub fn all(tags: &Tags) -> Vec<(String, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_songs_at_once() {
+        let mut t = Tags::new();
+        add(&mut t, "a", "Epic");
+        let ids: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(add_many(&mut t, &ids, "epic, Intro"), 5, "a already had Epic");
+        add(&mut t, "b", "Lofi");
+        assert_eq!(summary(&t, &ids), vec![("Epic".into(), 3), ("Intro".into(), 3), ("Lofi".into(), 1)]);
+        remove_many(&mut t, &ids, "intro");
+        assert_eq!(summary(&t, &ids), vec![("Epic".into(), 3), ("Lofi".into(), 1)]);
+        assert_eq!(summary(&t, &["zzz".to_string()]), vec![]);
+    }
 
     #[test]
     fn normalizes_what_you_type() {

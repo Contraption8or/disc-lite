@@ -1,4 +1,5 @@
-//! The Edit Tags dialog (right-click a song → Edit Tags…), and the small
+//! The Edit Tags dialog (right-click a song, or several selected ones →
+//! Edit Tags…), and the small
 //! tag chips drawn on track rows.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
@@ -8,16 +9,23 @@ use crate::model::TrackRef;
 use crate::theme;
 use crate::widgets::{self, ButtonKind};
 
+/// The dialog's state: which songs it edits (one or many) and what's typed.
 pub struct TagEditor {
-    pub track: TrackRef,
+    pub tracks: Vec<TrackRef>,
     pub input: String,
     pub focus_requested: bool,
 }
 
 impl TagEditor {
-    pub fn new(track: TrackRef) -> Self {
-        Self { track, input: String::new(), focus_requested: false }
+    pub fn new(tracks: Vec<TrackRef>) -> Self {
+        Self { tracks, input: String::new(), focus_requested: false }
     }
+}
+
+fn draw_x(p: &egui::Painter, c: egui::Pos2, col: Color32) {
+    let st = Stroke::new(1.3, col);
+    p.line_segment([c + vec2(-3.0, -3.0), c + vec2(3.0, 3.0)], st);
+    p.line_segment([c + vec2(-3.0, 3.0), c + vec2(3.0, -3.0)], st);
 }
 
 const CHIP_H: f32 = 22.0;
@@ -31,18 +39,21 @@ fn chip_rect(ui: &egui::Ui, text: &str, font: &FontId, extra_w: f32) -> egui::Ve
 /// Shows the dialog while `app.tag_editor` is set.
 pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
     let Some(ed) = &app.tag_editor else { return };
-    let track = ed.track.clone();
-    let id = track.id.clone();
-    let current: Vec<String> = app.settings.tags.get(&id).cloned().unwrap_or_default();
+    let tracks = ed.tracks.clone();
+    let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+    let total = ids.len();
+    // Tags on any of the songs, and on how many of them.
+    let current = crate::tags::summary(&app.settings.tags, &ids);
     let typed = ed.input.trim().trim_start_matches('#').to_lowercase();
     // Tags used elsewhere in the library, filtered by what's being typed.
     let suggestions: Vec<String> = crate::tags::all(&app.settings.tags)
         .into_iter()
         .map(|(t, _)| t)
-        .filter(|t| !current.iter().any(|c| c.to_lowercase() == t.to_lowercase()))
+        .filter(|t| !current.iter().any(|(c, _)| c.to_lowercase() == t.to_lowercase()))
         .filter(|t| typed.is_empty() || t.to_lowercase().contains(&typed))
         .take(16)
         .collect();
+    let subtitle = if total == 1 { tracks[0].stem.clone() } else { format!("{total} songs") };
 
     let mut remove: Option<String> = None;
     let mut add: Option<String> = None;
@@ -60,30 +71,59 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
             ui.set_width(400.0);
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             ui.label(egui::RichText::new("Tags").font(theme::font_semibold(16.0)).color(theme::TEXT()));
-            ui.add(egui::Label::new(egui::RichText::new(&track.stem).font(theme::font(12.5)).color(theme::TEXT3())).truncate());
+            ui.add(egui::Label::new(egui::RichText::new(&subtitle).font(theme::font(12.5)).color(theme::TEXT3())).truncate());
             ui.add_space(8.0);
 
-            // This song's tags, each with an ×.
+            // The tags these songs have. On all of them: a filled chip, click
+            // to remove from all. On only some: an outlined chip with a count;
+            // click it to add to the rest, × to remove from all.
             let font = theme::font(12.5);
             if current.is_empty() {
-                ui.label(egui::RichText::new("No tags yet.").font(theme::font(12.5)).color(theme::TEXT3()));
+                let none = if total == 1 { "No tags yet." } else { "None of these songs have tags yet." };
+                ui.label(egui::RichText::new(none).font(theme::font(12.5)).color(theme::TEXT3()));
             } else {
                 ui.horizontal_wrapped(|ui| {
-                    for t in &current {
-                        let size = chip_rect(ui, t, &font, 16.0);
-                        let (r, resp) = ui.allocate_exact_size(size, Sense::click());
-                        widgets::hand(&resp, true);
+                    for (i, (t, n)) in current.iter().enumerate() {
+                        let on_all = *n == total;
+                        let count = if on_all { String::new() } else { format!("  {n}/{total}") };
+                        let label = format!("{t}{count}");
+                        let size = chip_rect(ui, &label, &font, 16.0);
+                        let (r, body) = ui.allocate_exact_size(size, Sense::click());
+                        let xc = pos2(r.right() - 12.0, r.center().y);
+                        let xr = Rect::from_center_size(xc, vec2(18.0, CHIP_H));
+                        let xresp = if on_all { None } else { Some(ui.interact(xr, Id::new(("tag-x", i)), Sense::click())) };
+                        let x_hovered = xresp.as_ref().is_some_and(|x| x.hovered());
+                        let body_hovered = body.hovered() && !x_hovered;
+                        widgets::hand(&body, true);
+                        if let Some(x) = &xresp {
+                            widgets::hand(x, true);
+                        }
                         let p = ui.painter();
-                        p.rect_filled(r, CHIP_H / 2.0, if resp.hovered() { theme::BG_ACTIVE() } else { theme::BG_HOVER() });
-                        p.text(pos2(r.left() + 9.0, r.center().y), Align2::LEFT_CENTER, t, font.clone(), theme::TEXT());
-                        // ×
-                        let c = pos2(r.right() - 12.0, r.center().y);
-                        let col = if resp.hovered() { theme::TEXT() } else { theme::TEXT3() };
-                        let st = Stroke::new(1.3, col);
-                        p.line_segment([c + vec2(-3.0, -3.0), c + vec2(3.0, 3.0)], st);
-                        p.line_segment([c + vec2(-3.0, 3.0), c + vec2(3.0, -3.0)], st);
-                        if resp.on_hover_text("Remove this tag").clicked() {
-                            remove = Some(t.clone());
+                        if on_all {
+                            p.rect_filled(r, CHIP_H / 2.0, if body_hovered { theme::BG_ACTIVE() } else { theme::BG_HOVER() });
+                        } else {
+                            if body_hovered {
+                                p.rect_filled(r, CHIP_H / 2.0, theme::BG_HOVER());
+                            }
+                            p.rect_stroke(r, CHIP_H / 2.0, Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
+                        }
+                        let g = p.text(pos2(r.left() + 9.0, r.center().y), Align2::LEFT_CENTER, t, font.clone(), theme::TEXT());
+                        if !on_all {
+                            p.text(pos2(g.right(), r.center().y), Align2::LEFT_CENTER, &count, theme::font(11.5), theme::TEXT3());
+                        }
+                        let x_lit = if on_all { body_hovered } else { x_hovered };
+                        draw_x(p, xc, if x_lit { theme::TEXT() } else { theme::TEXT3() });
+                        if on_all {
+                            let tip = if total == 1 { "Remove this tag".to_string() } else { format!("Remove from all {total} songs") };
+                            if body.on_hover_text(tip).clicked() {
+                                remove = Some(t.clone());
+                            }
+                        } else {
+                            if xresp.is_some_and(|x| x.on_hover_text(format!("Remove from all {total} songs")).clicked()) {
+                                remove = Some(t.clone());
+                            } else if body.on_hover_text(format!("On {n} of {total} songs — click to add it to all")).clicked() {
+                                add = Some(t.clone());
+                            }
                         }
                     }
                 });
@@ -151,16 +191,16 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
         });
 
     if let Some(t) = remove {
-        app.remove_tag(&id, &t);
+        app.remove_tag(&ids, &t);
     }
     if let Some(raw) = add {
-        app.add_tags(&id, &raw);
+        app.add_tags(&ids, &raw);
     }
     if close {
         // Done: anything still typed counts too.
         if let Some(ed) = app.tag_editor.take() {
             if !ed.input.trim().is_empty() {
-                app.add_tags(&id, &ed.input);
+                app.add_tags(&ids, &ed.input);
             }
         }
     } else if resp.should_close() {
