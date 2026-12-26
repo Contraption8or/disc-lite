@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Response, Sense,
-    StrokeKind, Ui, Vec2, pos2, text::LayoutJob,
+    self, Align2, Color32, CornerRadius, FontId, Galley, Id, Painter, Pos2, Rect, Response, Sense,
+    Stroke, StrokeKind, Ui, Vec2, pos2, text::LayoutJob,
 };
 
 use crate::theme;
@@ -27,8 +27,10 @@ pub fn draw_left(painter: &Painter, x: f32, y: f32, galley: Arc<Galley>) {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum ButtonKind {
-    /// White fill, black text — the one primary action.
+    /// Filled with the accent — the one primary action.
     Primary,
+    /// A soft filled button with an outline.
+    Secondary,
     /// Text only, highlight on hover.
     Ghost,
 }
@@ -41,25 +43,37 @@ pub fn button(
     enabled: bool,
     icon: Option<&dyn Fn(&Painter, Pos2, Color32)>,
 ) -> Response {
-    let font = theme::font_semibold(12.5);
+    let font = theme::font_semibold(12.0);
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, theme::TEXT());
-    let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
-    let size = egui::vec2(galley.size().x + icon_w + 24.0, 30.0);
+    let icon_w = if icon.is_some() { 17.0 } else { 0.0 };
+    let size = egui::vec2(galley.size().x + icon_w + 22.0, 28.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     if !ui.is_rect_visible(rect) {
         return resp;
     }
     let p = ui.painter();
-    let hovered = enabled && resp.hovered();
-    let (bg, fg) = match kind {
-        ButtonKind::Primary => (if hovered { theme::ACCENT_HOVER() } else { theme::ACCENT() }, theme::ACCENT_TEXT()),
-        ButtonKind::Ghost => (if hovered { theme::BG_HOVER() } else { Color32::TRANSPARENT }, theme::TEXT()),
-    };
+    // A short fade instead of the hover snapping on and off.
+    let t = ui.ctx().animate_bool_with_time(resp.id.with("hover"), enabled && resp.hovered(), 0.10);
     let alpha = if enabled { 1.0 } else { 0.4 };
-    p.rect_filled(rect, 6.0, bg.gamma_multiply(alpha));
+    let fg = match kind {
+        ButtonKind::Primary => {
+            p.rect_filled(rect, theme::RADIUS, theme::mix(theme::ACCENT(), theme::ACCENT_HOVER(), t).gamma_multiply(alpha));
+            theme::ACCENT_TEXT()
+        }
+        ButtonKind::Secondary => {
+            p.rect_filled(rect, theme::RADIUS, theme::FIELD().gamma_multiply(alpha));
+            p.rect_filled(rect, theme::RADIUS, theme::HOVER().gamma_multiply(t));
+            p.rect_stroke(rect, theme::RADIUS, Stroke::new(1.0, theme::BORDER().gamma_multiply(alpha)), StrokeKind::Inside);
+            theme::TEXT()
+        }
+        ButtonKind::Ghost => {
+            p.rect_filled(rect, theme::RADIUS, theme::HOVER().gamma_multiply(t));
+            theme::mix(theme::TEXT2(), theme::TEXT(), t)
+        }
+    };
     let fg = fg.gamma_multiply(alpha);
-    let mut x = rect.left() + 12.0;
+    let mut x = rect.left() + 11.0;
     if let Some(icon) = icon {
         icon(p, pos2(x + 6.0, rect.center().y), fg);
         x += icon_w;
@@ -86,17 +100,12 @@ pub enum ConfirmResult {
 
 pub fn confirm_modal(ctx: &egui::Context, c: &Confirm) -> ConfirmResult {
     let mut result = ConfirmResult::Open;
-    let frame = egui::Frame::new()
-        .fill(theme::BG_PANEL_ALT())
-        .stroke(egui::Stroke::new(1.0, theme::BORDER()))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(20));
     let resp = egui::Modal::new(egui::Id::new("confirm-modal"))
-        .frame(frame)
+        .frame(dialog_frame())
         .backdrop_color(Color32::from_black_alpha(150))
         .show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.label(egui::RichText::new(&c.title).font(theme::font_semibold(16.0)).color(theme::TEXT()));
+            ui.label(egui::RichText::new(&c.title).font(theme::font_semibold(14.0)).color(theme::TEXT()));
             ui.add_space(8.0);
             ui.label(egui::RichText::new(&c.message).font(theme::font(13.0)).color(theme::TEXT2()));
             ui.add_space(16.0);
@@ -130,11 +139,11 @@ pub fn empty_state(
     let avail = ui.available_rect_before_wrap();
     let center = avail.center();
     let p = ui.painter();
-    let icon_rect = Rect::from_center_size(pos2(center.x, center.y - 60.0), Vec2::splat(56.0));
-    p.rect_filled(icon_rect, 14.0, theme::BG_PANEL_ALT());
-    p.rect_stroke(icon_rect, 14.0, egui::Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
-    icon(p, icon_rect.center(), theme::TEXT());
-    p.text(pos2(center.x, center.y - 14.0), Align2::CENTER_CENTER, title, theme::font_semibold(15.0), theme::TEXT());
+    let icon_rect = Rect::from_center_size(pos2(center.x, center.y - 52.0), Vec2::splat(44.0));
+    p.rect_filled(icon_rect, 6.0, theme::FIELD());
+    p.rect_stroke(icon_rect, 6.0, egui::Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
+    icon(p, icon_rect.center(), theme::TEXT2());
+    p.text(pos2(center.x, center.y - 14.0), Align2::CENTER_CENTER, title, theme::font_semibold(14.0), theme::TEXT());
     let mut job = LayoutJob::simple(text.to_string(), theme::font(13.0), theme::TEXT2(), 340.0);
     job.halign = egui::Align::Center;
     let galley = p.layout_job(job);
@@ -143,9 +152,9 @@ pub fn empty_state(
     if let Some(label) = action {
         let font = theme::font_semibold(13.0);
         let w = p.layout_no_wrap(label.to_string(), font.clone(), theme::ACCENT_TEXT()).size().x + 28.0;
-        let r = Rect::from_center_size(pos2(center.x, center.y + text_h + 30.0), egui::vec2(w, 32.0));
+        let r = Rect::from_center_size(pos2(center.x, center.y + text_h + 30.0), egui::vec2(w, 28.0));
         let resp = ui.interact(r, ui.id().with("empty-action"), Sense::click());
-        ui.painter().rect_filled(r, 7.0, if resp.hovered() { theme::ACCENT_HOVER() } else { theme::ACCENT() });
+        ui.painter().rect_filled(r, theme::RADIUS, if resp.hovered() { theme::ACCENT_HOVER() } else { theme::ACCENT() });
         ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, theme::ACCENT_TEXT());
         clicked = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
     }
@@ -184,6 +193,102 @@ pub fn context_menu(resp: &Response, add_contents: impl FnOnce(&mut Ui)) {
     }
     let suppressed = resp.secondary_clicked() && resp.ctx.data(|d| d.get_temp::<egui::Id>(id)) == Some(resp.id);
     if !suppressed {
-        resp.context_menu(add_contents);
+        resp.context_menu(|ui| {
+            roomy_menu(ui);
+            add_contents(ui);
+        });
     }
+}
+
+/// Comfortable row height and padding for a menu's items.
+pub fn roomy_menu(ui: &mut Ui) {
+    ui.spacing_mut().button_padding = egui::vec2(9.0, 4.0);
+    ui.spacing_mut().item_spacing.y = 1.0;
+}
+
+/// The look of a dialog in the middle of the window.
+pub fn dialog_frame() -> egui::Frame {
+    popup_frame(18)
+}
+
+/// The look of a panel that pops up next to a button.
+pub fn popup_frame(margin: i8) -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme::POPUP())
+        .stroke(Stroke::new(1.0, theme::BORDER()))
+        .corner_radius(CornerRadius::same(theme::PANEL_RADIUS))
+        .inner_margin(egui::Margin::same(margin))
+        .shadow(theme::shadow())
+}
+
+/// A small heading, at `left` centered on `y`.
+pub fn section_label(p: &Painter, left: f32, y: f32, text: &str) {
+    p.text(pos2(left, y), Align2::LEFT_CENTER, text, theme::font(11.5), theme::TEXT3());
+}
+
+/// A one-line text box filling `rect`, with room for an icon at the left.
+pub fn text_field(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, hint: &str, icon_w: f32) -> Response {
+    let focused = ui.ctx().memory(|m| m.has_focus(id));
+    let p = ui.painter();
+    p.rect_filled(rect, theme::RADIUS, theme::FIELD());
+    let line = if focused { theme::ACCENT().gamma_multiply(0.8) } else { theme::BORDER() };
+    p.rect_stroke(rect, theme::RADIUS, Stroke::new(1.0, line), StrokeKind::Inside);
+    let inner = Rect::from_min_max(pos2(rect.left() + 11.0 + icon_w, rect.top() + 3.0), pos2(rect.right() - 9.0, rect.bottom() - 3.0));
+    ui.put(
+        inner,
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .font(theme::font(12.5))
+            .hint_text(egui::RichText::new(hint).color(theme::TEXT3()))
+            .vertical_align(egui::Align::Center),
+    )
+}
+
+/// A thin 0..1 slider with a slim handle. Returns the response, and the new
+/// value while it's being clicked or dragged.
+pub fn slider(ui: &mut Ui, rect: Rect, id: Id, value: f32, enabled: bool) -> (Response, Option<f32>) {
+    let resp = ui.interact(rect, id, if enabled { Sense::click_and_drag() } else { Sense::hover() });
+    hand(&resp, enabled);
+    let mut value = value.clamp(0.0, 1.0);
+    let mut changed = None;
+    if enabled && (resp.clicked() || resp.dragged()) {
+        if let Some(ptr) = resp.interact_pointer_pos() {
+            value = ((ptr.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+            changed = Some(value);
+        }
+    }
+    let t = ui.ctx().animate_bool_with_time(id.with("lit"), enabled && (resp.hovered() || resp.dragged()), 0.10);
+    let p = ui.painter();
+    let track = Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 3.0));
+    p.rect_filled(track, 1.5, theme::ACTIVE());
+    if enabled {
+        let x = track.left() + track.width() * value;
+        p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.max.y)), 1.5, theme::mix(theme::TEXT2(), theme::ACCENT(), t));
+        // A slim upright handle.
+        let h = Rect::from_center_size(pos2(x, track.center().y), egui::vec2(4.0, 11.0 + 2.0 * t));
+        p.rect_filled(h, 1.5, theme::TEXT());
+    }
+    (resp, changed)
+}
+
+/// A bare icon that lights up when hovered.
+pub fn icon_button(ui: &mut Ui, r: Rect, id: Id, enabled: bool, draw: impl FnOnce(&Painter, Pos2, Color32)) -> Response {
+    let resp = ui.interact(r, id, if enabled { Sense::click() } else { Sense::hover() });
+    hand(&resp, enabled);
+    let t = ui.ctx().animate_bool_with_time(id.with("lit"), enabled && resp.hovered(), 0.10);
+    let p = ui.painter();
+    p.rect_filled(r, theme::RADIUS, theme::HOVER().gamma_multiply(t));
+    let col = if enabled { theme::mix(theme::TEXT2(), theme::TEXT(), t) } else { theme::TEXT3().gamma_multiply(0.5) };
+    draw(p, r.center(), col);
+    resp
+}
+
+/// A small outlined shortcut label, with its right edge at `right_center`.
+pub fn key_badge(p: &Painter, right_center: Pos2, text: &str) {
+    let g = p.layout_no_wrap(text.to_string(), theme::font(10.5), theme::TEXT3());
+    let size = egui::vec2(g.size().x + 10.0, 17.0);
+    let r = Rect::from_min_size(pos2(right_center.x - size.x, right_center.y - size.y / 2.0), size);
+    p.rect_stroke(r, 3.0, Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
+    draw_left(p, r.left() + 5.0, r.center().y, g);
 }

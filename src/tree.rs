@@ -59,6 +59,25 @@ pub struct Model {
     pub direct: HashMap<String, Vec<TrackRef>>,
 }
 
+impl Model {
+    /// Songs under every node, including those in the nodes below it.
+    pub fn counts(&self) -> HashMap<String, usize> {
+        let mut out = HashMap::new();
+        for (key, tracks) in &self.direct {
+            let mut at = key.clone();
+            // The depth limit is only a guard against a loop in the parents.
+            for _ in 0..64 {
+                *out.entry(at.clone()).or_insert(0) += tracks.len();
+                match self.eff_parent.get(&at) {
+                    Some(p) if !p.is_empty() => at = p.clone(),
+                    _ => break,
+                }
+            }
+        }
+        out
+    }
+}
+
 pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     // Case-insensitive, with digit runs compared numerically ("Track 2" < "Track 10").
     let (mut ai, mut bi) = (a.chars().peekable(), b.chars().peekable());

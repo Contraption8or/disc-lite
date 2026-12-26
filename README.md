@@ -1,8 +1,8 @@
 # Disc Lite
 
-A stripped-down, black-and-white version of [Disc](https://github.com/Contraption8or/Disc): just your music
+A stripped-down version of [Disc](https://github.com/Contraption8or/Disc): just your music
 folders, waveform rows, and drag-to-Premiere. No panels, collections,
-timers, or settings screens.
+or timers.
 
 Version 2 is a ground-up rewrite in Rust with a fully native UI (egui), so
 there's no browser engine inside: one ~7.5 MB `.exe`, a window in about a
@@ -52,9 +52,29 @@ quarter of a second, and a fraction of the Electron version's memory.
   `Ctrl+F` or `/` search · in the track list: `Ctrl+A` select all, `Esc` clear selection · in the folder column: `Delete` remove selected,
   `Ctrl+A` select all, `Esc` clear selection.
 
-**Themes**: the small palette icon next to the version number (bottom of
-the folder column) switches between *Mono* (black and white) and *Plum*
-(dusky wine with a peach accent). The choice is remembered.
+**Settings** (bottom of the folder column): how far the mouse wheel moves the
+track list and the folder list, how long they drift afterwards, an optional
+boost for spinning the wheel fast, and the dot pattern behind the track list.
+The panel stays open while you scroll, so changes can be tried right away.
+
+**Themes**: the palette icon at the bottom of the folder column opens the
+theme gallery: five solid themes (*Mono*, *Ink*, *Plum*, *Slate*, *Paper*) and
+eight gradients that run behind the whole window. Click one to use it.
+
+To make your own, click *New theme*, or point at any theme and click its
+pencil to start from that one. The whole app previews your changes as you
+make them:
+- up to five background colors (two or more make a gradient), its
+  direction, and how strong the colors are
+- an accent color for buttons, the playing track and the waveform
+- the eyedropper next to the color code picks a color from anywhere on the
+  screen, in any app: click to take it, `Esc` or right-click to cancel
+- *Dark* or *Light*, and *Surprise me* for a random set that goes together
+
+Text always stays readable: Disc works out every other color from your
+picks and adjusts them where needed. *Cancel* or `Esc` goes back to how it
+was; *Save* keeps the theme under *Your themes*, where the pencil edits or
+deletes it.
 
 **Claude**: the sparkle icon next to the palette connects Disc Lite to
 Claude (the Claude app and/or Claude Code, whichever are installed). Once
@@ -108,5 +128,10 @@ run against a throwaway profile instead.
 - `src/connector.rs` — the app's local bridge for Claude; `src/mcp.rs` —
   the `--mcp` server Claude runs; `src/claude_setup.rs` — the Connect button
 - `src/tags.rs`, `src/ui_tags.rs` — song tags and the Edit Tags dialog
-- `src/theme.rs`, `src/icons.rs`, `src/widgets.rs` — themes, painted
-  icons, shared widgets
+- `src/scroll.rs` — mouse wheel speed, drift and boost;
+  `src/ui_settings.rs` — the Settings panel
+- `src/eyedropper.rs` — picking a color off the screen
+- `src/theme.rs` — themes and the colors worked out from them;
+  `src/ui_theme.rs` — the theme gallery and editor
+- `src/icons.rs`, `src/widgets.rs` — painted icons, shared widgets
+- `src/shots.rs` — test only: draws the app into PNGs without a window

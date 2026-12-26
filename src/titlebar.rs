@@ -1,5 +1,5 @@
-//! Our own title bar, in the theme's panel color so it wraps around the
-//! track list together with the folder column (like Discord's). The window
+//! Our own title bar. It has no fill of its own, so the theme's backdrop runs
+//! through it and around the track list. The window
 //! is undecorated, but moving still uses Windows' own move loop (so dragging
 //! to a screen edge snaps), double-click maximizes, and the edges resize.
 
@@ -17,7 +17,7 @@ const CLOSE_RED_PRESSED: Color32 = Color32::from_rgb(0x9b, 0x22, 0x16);
 
 pub fn show(ui: &mut egui::Ui, ctx: &egui::Context) {
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    let frame = egui::Frame::new().fill(theme::BG_PANEL());
+    let frame = egui::Frame::NONE;
     egui::Panel::top("titlebar").exact_size(HEIGHT).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
         let bar = ui.max_rect();
         let buttons_w = BUTTON_W * 3.0;
@@ -68,10 +68,10 @@ fn window_button(ui: &mut egui::Ui, ctx: &egui::Context, r: Rect, kind: Button, 
     let p = ui.painter();
     let (bg, fg) = if kind == Button::Close {
         let full = if pressed { CLOSE_RED_PRESSED } else { CLOSE_RED };
-        (fade(full, t), lerp(theme::TEXT2(), Color32::WHITE, t))
+        (full.gamma_multiply(t), theme::mix(theme::TEXT2(), Color32::WHITE, t))
     } else {
-        let full = if pressed { theme::BG_ACTIVE() } else { theme::BG_HOVER() };
-        (fade(full, t), lerp(theme::TEXT2(), theme::TEXT(), t))
+        let full = if pressed { theme::ACTIVE() } else { theme::HOVER() };
+        (full.gamma_multiply(t), theme::mix(theme::TEXT2(), theme::TEXT(), t))
     };
     if t > 0.0 {
         p.rect_filled(r, 0.0, bg);
@@ -111,16 +111,6 @@ fn window_button(ui: &mut egui::Ui, ctx: &egui::Context, r: Rect, kind: Button, 
         Button::Close => "Close",
     };
     resp.on_hover_text(tip)
-}
-
-fn fade(c: Color32, t: f32) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (t.clamp(0.0, 1.0) * 255.0) as u8)
-}
-
-fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
 /// Without a native frame, the window's edges are ours to handle: show the
@@ -171,9 +161,8 @@ pub fn apply(frame: &eframe::Frame, p: &Palette) -> bool {
         no_top_gap::install(hwnd);
         // Barely lighter than the title bar, so the top edge melts into the bar
         // (like Discord) instead of drawing a bright line around the window.
-        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * 0.3).round() as u8;
-        let (bar, line) = (p.bg_panel, p.border);
-        let c = eframe::egui::Color32::from_rgb(mix(bar.r(), line.r()), mix(bar.g(), line.g()), mix(bar.b(), line.b()));
+        let bar = p.top_edge();
+        let c = theme::mix(bar, if p.light { Color32::BLACK } else { Color32::WHITE }, 0.05);
         // COLORREF is 0x00BBGGRR.
         let border = (c.r() as u32) | ((c.g() as u32) << 8) | ((c.b() as u32) << 16);
         // SAFETY: hwnd is our own live window; both values are 4-byte DWORDs.
@@ -183,7 +172,7 @@ pub fn apply(frame: &eframe::Frame, p: &Palette) -> bool {
             // With the native frame hidden (but its shadow kept), Windows still
             // leaves a 1px strip of its title bar along the very top; paint it
             // in our bar color so it disappears.
-            let bar = (p.bg_panel.r() as u32) | ((p.bg_panel.g() as u32) << 8) | ((p.bg_panel.b() as u32) << 16);
+            let bar = (bar.r() as u32) | ((bar.g() as u32) << 8) | ((bar.b() as u32) << 16);
             DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &bar as *const u32 as *const _, 4);
         }
         true

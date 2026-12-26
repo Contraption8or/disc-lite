@@ -2,8 +2,8 @@
 
 Disc Lite: a deliberately minimal fork of Disc, rewritten in Rust with a
 native egui UI (eframe 0.37, glow renderer). Read `README.md` for what's in
-it and the file layout. Keep it simple — resist adding panels, themes,
-settings, or other features; that's what regular Disc is for.
+it and the file layout. Keep it simple — resist adding panels, settings,
+or other features unless asked; that's what regular Disc is for.
 
 ## Commands
 - `cargo build` — the check to run after changes
@@ -11,6 +11,11 @@ settings, or other features; that's what regular Disc is for.
   fat LTO, takes a few minutes)
 - `DISC_LITE_DATA=<dir>` runs against a throwaway settings folder
 `cargo test` runs the unit tests (folders, connector, Claude setup, updater, waveform).
+
+`DISC_LITE_DATA=<empty dir> cargo test shots -- --ignored` runs the real app
+headless on a made-up library, clicks through it, and writes PNGs of every
+theme and dialog to `<dir>/shots` (`src/shots.rs`). Look at them after any UI
+change; it needs no window and never touches the real settings.
 
 ## Things that aren't obvious
 - All state lives in `DiscApp` (`src/app.rs`); the `ui_*` modules collect
@@ -38,16 +43,32 @@ settings, or other features; that's what regular Disc is for.
   overwriting), or `.old2`, `.old3`... when an older copy is still
   running from `.old` (Claude keeps `disc-lite --mcp` alive across
   updates). Each launch deletes whichever leftovers are no longer running.
-- Colors are functions (`theme::TEXT()`), not constants, so a theme switch
-  applies next frame. A new theme is one more `Palette` in `theme::THEMES`;
-  a new color is a field on `Palette` plus its accessor fn.
+- A theme is a `ThemeSpec` (background colors, angle, strength, accent,
+  dark/light); `Palette::derive` works out every other color and guarantees
+  contrast (tests cover extreme picks). A new built-in theme is one line in
+  `theme::builtins()`; a new color is a field on `Palette`, set in `derive`,
+  plus its accessor fn. Colors are functions (`theme::TEXT()`), not
+  constants, so a switch applies next frame.
+- The backdrop (solid or gradient) is painted once in `DiscApp::ui`, behind
+  everything. Panels have no fill; surfaces (`CARD`, `FIELD`, `HOVER`,
+  `ACTIVE`, `BORDER`) are see-through layers over it. Only `POPUP` is solid.
+  Filling a panel with a solid color would cut a hole in the gradient.
+- Wheel events never reach egui directly: `scroll::Glide` swaps them for its
+  own movement in `raw_input_hook`. A new scrolling list needs a case in
+  `scroll_area_under_pointer`, and a new popup its rect there and in the
+  sidebar's `over_menu`.
+- The look is squared-off and dense on purpose: `theme::RADIUS` (4) for
+  controls, `PANEL_RADIUS` for panels, hairlines between rows, sentence-case
+  labels, and the accent only on the primary button and the playing track.
+- The theme editor (`ui_theme.rs`) previews by calling `theme::apply` without
+  touching settings; only Save writes to `settings.custom_themes`. A bad
+  color in the settings file loads as gray — an error there would make
+  `persist::load` return None and look like a first launch.
 - The window is undecorated; `titlebar.rs` draws the title bar. Moving
   goes through `ViewportCommand::StartDrag` (Windows' own move loop, so
   edge-snapping works), edges resize via `BeginResize`, and maximized
   windows need no extra inset (checked against a real screen capture —
   `GetWindowRect` includes the invisible shadow, which is misleading).
-  `visuals.panel_fill` is the lighter panel color on purpose: it shows
-  through the track list's rounded corner.
 - winit leaves a 1px non-client strip at the top of frameless-with-shadow
   windows (its shadow hack). `titlebar::no_top_gap` swaps in a window proc
   that answers WM_NCCALCSIZE with "client = whole window" (except when

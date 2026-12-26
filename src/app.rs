@@ -11,6 +11,7 @@ use crate::persist::{self, Settings};
 use crate::tree::{self, Model, parse_selection};
 use crate::waveform::Waveforms;
 use crate::widgets::{Confirm, ConfirmResult};
+use crate::theme::ThemeSpec;
 use crate::{migrate, theme};
 
 /// One step of undo history (Ctrl+Z): removing/restoring tracks, renames,
@@ -33,6 +34,8 @@ pub enum PendingConfirm {
     /// Delete this tag from every song.
     DeleteTag(String),
     Update(crate::update::Release),
+    /// Delete one of the user's own themes.
+    DeleteTheme(String),
 }
 
 /// Sidebar-only UI state.
@@ -88,15 +91,23 @@ pub struct DiscApp {
     pub theme_menu_open: bool,
     /// Where that popup was last drawn (None while closed).
     pub theme_menu_rect: Option<egui::Rect>,
+    /// The theme being made or edited in that popup, if any.
+    pub theme_editor: Option<crate::ui_theme::ThemeEditor>,
     /// The "Connect to Claude" popup, next to the theme icon.
     pub ai_menu_open: bool,
+    /// The Settings panel, and where it was last drawn.
+    pub settings_open: bool,
+    pub settings_rect: Option<egui::Rect>,
+    glide: crate::scroll::Glide,
+    /// Songs in each folder of the tree, subfolders included.
+    pub folder_counts: HashMap<String, usize>,
     pub ai_menu_rect: Option<egui::Rect>,
     /// The Claude apps found on this computer (refreshed when it opens).
     pub ai_targets: Vec<crate::claude_setup::Target>,
     /// The local bridge Claude reaches Disc through (see connector.rs).
     pub bridge: Option<crate::connector::Bridge>,
-    /// Which theme the native title bar was last painted for.
-    titlebar_theme: Option<&'static str>,
+    /// The colors the native window frame was last given.
+    titlebar_colors: Option<(egui::Color32, egui::Color32)>,
     /// (track id, text being typed)
     pub renaming: Option<(String, String)>,
     /// The Edit Tags dialog, while open.
@@ -140,7 +151,8 @@ impl DiscApp {
         if imported {
             persist::save(&settings);
         }
-        theme::install(&ctx, &settings.theme);
+        theme::install_fonts(&ctx);
+        theme::apply(&ctx, &settings.theme_spec(&settings.theme));
 
         let audio = Audio::new().ok();
         if let Some(a) = &audio {
@@ -175,11 +187,16 @@ impl DiscApp {
             sb: SidebarState::default(),
             theme_menu_open: false,
             theme_menu_rect: None,
+            theme_editor: None,
             ai_menu_open: false,
+            settings_open: false,
+            settings_rect: None,
+            glide: Default::default(),
+            folder_counts: HashMap::new(),
             ai_menu_rect: None,
             ai_targets: Vec::new(),
             bridge: crate::connector::Bridge::start(ctx.clone()),
-            titlebar_theme: None,
+            titlebar_colors: None,
             renaming: None,
             tag_editor: None,
             tag_rename: None,
@@ -288,6 +305,7 @@ impl DiscApp {
                 &self.settings.placement,
                 &self.settings.order,
             );
+            self.folder_counts = self.model.counts();
             let mut seen = HashSet::new();
             self.all_tracks.clear();
             for f in &self.settings.folders {
@@ -1086,9 +1104,67 @@ impl DiscApp {
     }
 
     pub fn set_theme(&mut self, ctx: &egui::Context, id: &str) {
-        theme::set_theme(ctx, id);
-        self.settings.theme = theme::current().id.to_string();
+        let spec = self.settings.theme_spec(id);
+        theme::apply(ctx, &spec);
+        self.settings.theme = spec.id;
         self.mark_settings_dirty();
+    }
+
+    /// Opens the theme editor on `spec`, previewing it right away. If it's
+    /// not an `existing` theme of the user's, saving adds a new one.
+    pub fn edit_theme(&mut self, ctx: &egui::Context, spec: ThemeSpec, existing: bool) {
+        theme::apply(ctx, &spec);
+        self.theme_editor = Some(crate::ui_theme::ThemeEditor::new(spec, existing));
+    }
+
+    /// Back to the theme from before the editor was opened.
+    pub fn cancel_theme_edit(&mut self, ctx: &egui::Context) {
+        self.theme_editor = None;
+        theme::apply(ctx, &self.settings.theme_spec(&self.settings.theme));
+    }
+
+    /// Keeps the edited theme and switches to it.
+    pub fn save_theme_edit(&mut self, ctx: &egui::Context) {
+        let Some(ed) = self.theme_editor.take() else { return };
+        let id = self.settings.save_theme(ed.spec);
+        self.set_theme(ctx, &id);
+    }
+
+    fn delete_theme(&mut self, ctx: &egui::Context, id: &str) {
+        self.theme_editor = None;
+        self.settings.custom_themes.retain(|t| t.id != id);
+        // Falls back to the default if that was the theme in use.
+        let now = self.settings.theme.clone();
+        self.set_theme(ctx, &now);
+    }
+
+    /// Closes whatever is open above the bottom of the folder column.
+    pub fn close_popups(&mut self, ctx: &egui::Context) {
+        if self.theme_editor.is_some() {
+            self.cancel_theme_edit(ctx);
+        }
+        self.theme_menu_open = false;
+        self.ai_menu_open = false;
+        self.settings_open = false;
+    }
+
+    /// Which list the mouse wheel would move right now.
+    fn scroll_area_under_pointer(&self, ctx: &egui::Context) -> crate::scroll::Area {
+        use crate::scroll::Area;
+        let Some(p) = ctx.input(|i| i.pointer.latest_pos()) else { return Area::Other };
+        let over_popup = [self.theme_menu_rect, self.ai_menu_rect, self.settings_rect].into_iter().flatten().any(|r| r.contains(p));
+        if over_popup || p.y > ctx.content_rect().bottom() - crate::ui_player::HEIGHT {
+            Area::Other
+        } else if p.x < crate::ui_sidebar::WIDTH {
+            Area::Folders
+        } else {
+            Area::Tracks
+        }
+    }
+
+    /// A random number, 0..1.
+    pub fn random(&mut self) -> f32 {
+        (next_rand(&mut self.rng) >> 40) as f32 / (1u64 << 24) as f32
     }
 
     pub fn toggle_pin(&mut self, ctx: &egui::Context) {
@@ -1200,6 +1276,7 @@ impl DiscApp {
                         PendingConfirm::DeleteTrack(t) => self.delete_track(&t),
                         PendingConfirm::DeleteTag(tag) => self.delete_tag_everywhere(&tag),
                         PendingConfirm::Update(rel) => self.updater.install(ctx, rel),
+                        PendingConfirm::DeleteTheme(id) => self.delete_theme(ctx, &id),
                     }
                 }
             }
@@ -1228,17 +1305,15 @@ impl DiscApp {
         }
         let text = text.clone();
         egui::Area::new(egui::Id::new("toast"))
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -70.0))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -(crate::ui_player::HEIGHT + 14.0)))
             .order(egui::Order::Foreground)
             .interactable(false)
             .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(theme::BG_PANEL_ALT())
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER()))
-                    .corner_radius(egui::CornerRadius::same(8))
-                    .inner_margin(egui::Margin::symmetric(14, 9))
+                crate::widgets::popup_frame(0)
+                    .corner_radius(egui::CornerRadius::same(theme::PANEL_RADIUS))
+                    .inner_margin(egui::Margin::symmetric(12, 7))
                     .show(ui, |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(text).font(theme::font(13.0)).color(theme::TEXT())).extend());
+                        ui.add(egui::Label::new(egui::RichText::new(text).font(theme::font(12.5)).color(theme::TEXT())).extend());
                     });
             });
         ctx.request_repaint_after(Duration::from_millis(500));
@@ -1262,11 +1337,11 @@ impl eframe::App for DiscApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         crate::widgets::track_context_menu_clicks(&ctx);
-        // Keep the Windows title bar in the theme's colors (and repaint it
-        // when the theme changes).
-        let theme_now = theme::current();
-        if self.titlebar_theme != Some(theme_now.id) && crate::titlebar::apply(frame, theme_now) {
-            self.titlebar_theme = Some(theme_now.id);
+        // Keep the Windows frame in the theme's colors.
+        let now = theme::current();
+        let colors = (now.top_edge(), now.border);
+        if self.titlebar_colors != Some(colors) && crate::titlebar::apply(frame, &now) {
+            self.titlebar_colors = Some(colors);
         }
         self.drain_scans();
         self.drain_connector();
@@ -1276,6 +1351,8 @@ impl eframe::App for DiscApp {
         self.handle_dropped_files(&ctx);
         self.rebuild_if_needed();
 
+        // One backdrop behind everything; the areas on top are see-through.
+        now.paint_backdrop(ui.painter(), ctx.content_rect());
         crate::titlebar::show(ui, &ctx);
         crate::ui_player::show(self, ui, &ctx);
         crate::ui_sidebar::show(self, ui, &ctx);
@@ -1299,13 +1376,16 @@ impl eframe::App for DiscApp {
         self.save_if_due();
     }
 
-    /// What shows where nothing is painted (e.g. just outside the track
-    /// list's rounded corner): the frame color, not eframe's default near-black.
+    /// Behind the backdrop; only visible for a moment while resizing.
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         visuals.panel_fill.to_normalized_gamma_f32()
     }
 
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let area = self.scroll_area_under_pointer(ctx);
+        if self.glide.filter(raw, &self.settings.scroll, area, ctx.content_rect().height() * 0.8) {
+            ctx.request_repaint();
+        }
         if std::mem::take(&mut self.inject_release) {
             let pos = raw
                 .events

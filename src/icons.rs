@@ -74,7 +74,14 @@ pub fn heart(p: &Painter, c: Pos2, s: f32, col: Color32, filled: bool) {
         }
         p.add(Shape::mesh(mesh));
     }
-    p.add(Shape::closed_line(pts, stroke(col, 1.3)));
+    // As two halves: a single closed line grows spikes at the heart's two
+    // sharp points.
+    let mut right = pts[..=n / 2].to_vec();
+    let mut left = pts[n / 2..].to_vec();
+    left.push(pts[0]);
+    for half in [&mut right, &mut left] {
+        p.add(Shape::line(std::mem::take(half), stroke(col, 1.3)));
+    }
 }
 
 pub fn shuffle(p: &Painter, c: Pos2, s: f32, col: Color32) {
@@ -227,16 +234,21 @@ pub fn repeat_one(p: &Painter, c: Pos2, s: f32, col: Color32) {
     p.text(c, eframe::egui::Align2::CENTER_CENTER, "1", crate::theme::font_semibold(s * 0.62), col);
 }
 
-/// An artist's palette: a round outline with paint dots and a thumb hole.
-pub fn palette(p: &Painter, c: Pos2, s: f32, col: Color32, hole: Color32) {
-    let r = s * 0.42;
-    p.circle_stroke(c, r, stroke(col, 1.3));
-    // Thumb hole at the lower right, punched out with the background color.
-    let hole_c = pos2(c.x + r * 0.45, c.y + r * 0.42);
-    p.circle_filled(hole_c, r * 0.24, hole);
-    p.circle_stroke(hole_c, r * 0.24, stroke(col, 1.1));
-    for (dx, dy) in [(-0.45, -0.25), (-0.05, -0.52), (0.4, -0.22), (-0.42, 0.25)] {
-        p.circle_filled(pos2(c.x + r * dx, c.y + r * dy), s * 0.07, col);
+/// An artist's palette with four dots of paint.
+pub fn palette(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    // A round outline that dents in at the lower right, where the thumb goes.
+    let r = s * 0.44;
+    let pts: Vec<Pos2> = (0..40)
+        .map(|i| {
+            let a = i as f32 / 40.0 * TAU;
+            let off = (a - PI * 0.25).sin().atan2((a - PI * 0.25).cos()).abs();
+            let d = r * (1.0 - 0.42 * (-(off / 0.42).powi(2)).exp());
+            pos2(c.x + d * a.cos(), c.y + d * a.sin())
+        })
+        .collect();
+    p.add(Shape::closed_line(pts, stroke(col, 1.3)));
+    for (dx, dy) in [(-0.48, -0.10), (-0.16, -0.50), (0.38, -0.38), (-0.26, 0.42)] {
+        p.circle_filled(pos2(c.x + r * dx, c.y + r * dy), s * 0.075, col);
     }
 }
 
@@ -293,4 +305,54 @@ pub fn restore(p: &Painter, c: Pos2, s: f32, col: Color32) {
     let a = s * 0.14;
     p.line_segment([pos2(tip.x - a, tip.y - a), tip], st);
     p.line_segment([pos2(tip.x - a, tip.y + a), tip], st);
+}
+
+pub fn plus(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let h = s * 0.5;
+    p.line_segment([pos2(c.x - h, c.y), pos2(c.x + h, c.y)], stroke(col, 1.5));
+    p.line_segment([pos2(c.x, c.y - h), pos2(c.x, c.y + h)], stroke(col, 1.5));
+}
+
+pub fn pencil(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    // Pointing at the lower left.
+    let at = |along: f32, side: f32| c + vec2(along + side, -along + side) * s * 0.36;
+    let st = stroke(col, 1.2);
+    p.add(Shape::closed_line(vec![at(1.0, -0.32), at(1.0, 0.32), at(-0.7, 0.32), at(-1.25, 0.0), at(-0.7, -0.32)], st));
+    p.line_segment([at(0.55, -0.32), at(0.55, 0.32)], st);
+}
+
+pub fn trash(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let st = stroke(col, 1.3);
+    let k = s * 0.5;
+    p.line_segment([c + vec2(-k * 0.8, -k * 0.55), c + vec2(k * 0.8, -k * 0.55)], st);
+    p.add(Shape::line(vec![c + vec2(-k * 0.3, -k * 0.55), c + vec2(-k * 0.3, -k * 0.85), c + vec2(k * 0.3, -k * 0.85), c + vec2(k * 0.3, -k * 0.55)], st));
+    p.add(Shape::line(vec![c + vec2(-k * 0.6, -k * 0.55), c + vec2(-k * 0.5, k * 0.85), c + vec2(k * 0.5, k * 0.85), c + vec2(k * 0.6, -k * 0.55)], st));
+    p.line_segment([c + vec2(0.0, -k * 0.2), c + vec2(0.0, k * 0.5)], st);
+}
+
+pub fn gear(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let st = stroke(col, 1.2);
+    p.circle_stroke(c, s * 0.29, st);
+    p.circle_stroke(c, s * 0.10, st);
+    for i in 0..8 {
+        let a = i as f32 / 8.0 * TAU;
+        let d = vec2(a.cos(), a.sin());
+        p.line_segment([c + d * s * 0.32, c + d * s * 0.47], stroke(col, 1.7));
+    }
+}
+
+pub fn cross(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let h = s * 0.5;
+    p.line_segment([c + vec2(-h, -h), c + vec2(h, h)], stroke(col, 1.2));
+    p.line_segment([c + vec2(-h, h), c + vec2(h, -h)], stroke(col, 1.2));
+}
+
+pub fn eyedropper(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    // Tip at the lower left, bulb at the upper right.
+    let at = |along: f32, side: f32| c + vec2(along + side, -along + side) * s * 0.36;
+    let st = stroke(col, 1.2);
+    p.add(Shape::line(vec![at(0.35, -0.3), at(-0.85, -0.3), at(-1.2, 0.0), at(-0.85, 0.3), at(0.35, 0.3)], st));
+    p.line_segment([at(0.35, -0.62), at(0.35, 0.62)], stroke(col, 1.6));
+    p.line_segment([at(0.5, 0.0), at(1.05, 0.0)], stroke(col, s * 0.3));
+    p.circle_filled(at(1.05, 0.0), s * 0.15, col);
 }

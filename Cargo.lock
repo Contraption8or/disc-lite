@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "disc-lite"
-version = "2.12.0"
+version = "3.0.0"
 dependencies = [
  "crossbeam-channel",
  "dirs",
@@ -911,6 +911,7 @@ dependencies = [
  "eframe",
  "lofty",
  "notify",
+ "png",
  "raw-window-handle",
  "rfd",
  "rodio",
@@ -921,6 +922,7 @@ dependencies = [
  "trash",
  "ureq",
  "walkdir",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 

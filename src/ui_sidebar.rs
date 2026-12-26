@@ -1,6 +1,6 @@
 //! The fixed-width column on the left: All Music, Favorites, and the folder
 //! tree (VS Code style) with multi-select, rename, remove, and drag-to-move.
-//! Moving and removing only ever change Disc's own list â€” nothing on disk.
+//! Moving and removing only ever change Disc's own list — nothing on disk.
 
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use crate::widgets::{self, Confirm};
 use crate::{icons, theme};
 
 pub const WIDTH: f32 = 260.0;
-const ROW_H: f32 = 26.0;
+const ROW_H: f32 = 24.0;
 const INDENT: f32 = 14.0;
 const HOVER_EXPAND: Duration = Duration::from_millis(650);
 
@@ -92,12 +92,12 @@ fn ask_remove(app: &mut DiscApp, ids: Vec<String>) {
         let name = app.settings.folders.iter().find(|f| f.id == ids[0]).map(|f| f.name.clone()).unwrap_or_default();
         (
             format!("Remove \"{name}\" from Disc?"),
-            "The folder and its files stay exactly where they are on disk â€” this only takes it off Disc's list.".to_string(),
+            "The folder and its files stay exactly where they are on disk — this only takes it off Disc's list.".to_string(),
         )
     } else {
         (
             format!("Remove {} folders from Disc?", ids.len()),
-            "The folders and their files stay exactly where they are on disk â€” this only takes them off Disc's list."
+            "The folders and their files stay exactly where they are on disk — this only takes them off Disc's list."
                 .to_string(),
         )
     };
@@ -134,15 +134,12 @@ fn target_valid(app: &DiscApp, keys: &[String], target: &DropTarget) -> bool {
 }
 
 pub fn show(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
-    let frame = egui::Frame::new().fill(theme::BG_PANEL()).inner_margin(egui::Margin::symmetric(8, 10));
+    let frame = egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 0 });
     let panel = egui::Panel::left("sidebar").exact_size(WIDTH).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
         footer(app, ui);
         sidebar_body(app, ui, ctx);
     });
     let rect = panel.response.rect;
-    // (The divider between this column and the track list is drawn by the
-    // track list itself, along with its rounded corner.)
-
     // Keyboard focus follows the last click: inside the sidebar or not.
     let pressed_at = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None });
     if let Some(p) = pressed_at {
@@ -151,37 +148,38 @@ pub fn show(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
 }
 
 fn nav_row(ui: &mut egui::Ui, id: &str, label: &str, count: usize, active: bool, icon: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32)) -> egui::Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
     let resp = ui.interact(rect, Id::new(("nav", id)), Sense::click());
+    let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered(), 0.10);
     let p = ui.painter();
     if active {
-        p.rect_filled(rect, 6.0, theme::BG_ACTIVE());
-    } else if resp.hovered() {
-        p.rect_filled(rect, 6.0, theme::BG_HOVER());
+        p.rect_filled(rect, theme::RADIUS, theme::ACTIVE());
+    } else {
+        p.rect_filled(rect, theme::RADIUS, theme::HOVER().gamma_multiply(lit));
     }
-    let col = if active { theme::TEXT() } else { theme::TEXT2() };
-    icon(p, pos2(rect.left() + 16.0, rect.center().y), col);
-    p.text(pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, label, theme::font_semibold(13.0), col);
+    let col = if active { theme::TEXT() } else { theme::mix(theme::TEXT2(), theme::TEXT(), lit) };
+    icon(p, pos2(rect.left() + 14.0, rect.center().y), col);
+    p.text(pos2(rect.left() + 28.0, rect.center().y), Align2::LEFT_CENTER, label, theme::font(12.5), col);
     p.text(
-        pos2(rect.right() - 10.0, rect.center().y),
+        pos2(rect.right() - 8.0, rect.center().y),
         Align2::RIGHT_CENTER,
         count.to_string(),
-        theme::font(12.0),
+        theme::font(11.0),
         theme::TEXT3(),
     );
     resp
 }
 
 fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
-    ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
     let total = app.all_tracks.len();
     let favs = app.all_tracks.iter().filter(|t| app.favorites.contains(&t.id)).count();
-    if nav_row(ui, "all", "All Music", total, app.active == "all", |p, c, col| icons::music_note(p, c, 16.0, col)).clicked() {
+    if nav_row(ui, "all", "All Music", total, app.active == "all", |p, c, col| icons::music_note(p, c, 14.0, col)).clicked() {
         app.set_active("all");
         app.sb.selected.clear();
     }
-    if nav_row(ui, "fav", "Favorites", favs, app.active == "favorites", |p, c, col| icons::heart(p, c, 13.0, col, false))
+    if nav_row(ui, "fav", "Favorites", favs, app.active == "favorites", |p, c, col| icons::heart(p, c, 12.0, col, false))
         .clicked()
     {
         app.set_active("favorites");
@@ -190,7 +188,7 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     // Only there once something has been removed from Disc.
     let removed = app.removed_tracks.len();
     if removed > 0
-        && nav_row(ui, "removed", "Removed", removed, app.active == "removed", |p, c, col| icons::eye_off(p, c, 15.0, col))
+        && nav_row(ui, "removed", "Removed", removed, app.active == "removed", |p, c, col| icons::eye_off(p, c, 14.0, col))
             .on_hover_text("Tracks you removed from Disc. Their files are still on disk.")
             .clicked()
     {
@@ -198,23 +196,12 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         app.sb.selected.clear();
     }
 
-    ui.add_space(14.0);
+    ui.add_space(12.0);
     // Section heading with the add button.
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-    ui.painter().text(
-        pos2(head.left() + 8.0, head.center().y),
-        Align2::LEFT_CENTER,
-        "FOLDERS",
-        theme::font_semibold(11.0),
-        theme::TEXT3(),
-    );
-    let add_r = Rect::from_center_size(pos2(head.right() - 12.0, head.center().y), vec2(22.0, 22.0));
-    let add = ui.interact(add_r, Id::new("add-folder"), Sense::click());
-    crate::widgets::hand(&add, true);
-    if add.hovered() {
-        ui.painter().rect_filled(add_r, 5.0, theme::BG_HOVER());
-    }
-    icons::folder_plus(ui.painter(), add_r.center(), 16.0, if add.hovered() { theme::TEXT() } else { theme::TEXT2() });
+    widgets::section_label(ui.painter(), head.left() + 7.0, head.center().y, "Folders");
+    let add_r = Rect::from_center_size(pos2(head.right() - 13.0, head.center().y), vec2(22.0, 22.0));
+    let add = widgets::icon_button(ui, add_r, Id::new("add-folder"), true, |p, c, col| icons::folder_plus(p, c, 15.0, col));
     if add.on_hover_text("Add folders").clicked() {
         app.add_folders();
     }
@@ -227,7 +214,7 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     if rows.is_empty() {
         let avail = ui.available_rect_before_wrap();
         let mut job = egui::text::LayoutJob::simple(
-            "Add a folder of music to get started. Disc reads it where it is â€” nothing gets copied or moved."
+            "Add a folder of music to get started. Disc reads it where it is — nothing gets copied or moved."
                 .to_string(),
             theme::font(12.5),
             theme::TEXT3(),
@@ -243,9 +230,9 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     let primary_down = ctx.input(|i| i.pointer.primary_down());
     let pointer = ctx.input(|i| i.pointer.latest_pos());
     let dragging = app.sb.drag.is_some();
-    // The theme and Claude menus float over the tree; clicks on them must
+    // The popups float over the tree; clicks on them must
     // not reach the folder rows underneath.
-    let over_menu = [app.theme_menu_rect, app.ai_menu_rect]
+    let over_menu = [app.theme_menu_rect, app.ai_menu_rect, app.settings_rect]
         .into_iter()
         .flatten()
         .any(|r| pointer.is_some_and(|p| r.contains(p)));
@@ -275,14 +262,14 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             let editing = app.sb.editing.as_ref().is_some_and(|(id, _)| *id == row.key);
 
             if is_active {
-                p.rect_filled(rect, 5.0, theme::BG_ACTIVE());
+                p.rect_filled(rect, theme::RADIUS, theme::ACTIVE());
             } else if is_selected {
-                p.rect_filled(rect, 5.0, theme::BG_HOVER());
+                p.rect_filled(rect, theme::RADIUS, theme::HOVER());
             } else if ui.rect_contains_pointer(rect) && !dragging {
-                p.rect_filled(rect, 5.0, theme::BG_PANEL_ALT());
+                p.rect_filled(rect, theme::RADIUS, theme::FIELD());
             }
             if is_selected && multi {
-                p.rect_stroke(rect, 5.0, Stroke::new(1.0, theme::TEXT3()), StrokeKind::Inside);
+                p.rect_stroke(rect, theme::RADIUS, Stroke::new(1.0, theme::TEXT3()), StrokeKind::Inside);
             }
 
             // Indent guides.
@@ -295,23 +282,25 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             if row.has_children {
                 icons::chevron(p, chev_r.center(), 14.0, theme::TEXT3(), row.expanded);
             }
-            let mut name_x = x0 + 18.0;
+            let mut name_x = x0 + 16.0;
             if row.missing {
                 icons::warning(p, pos2(name_x + 6.0, rect.center().y), 13.0, theme::DANGER());
-                name_x += 18.0;
+            } else {
+                icons::folder(p, pos2(name_x + 6.0, rect.center().y), 14.0, if is_active { theme::TEXT2() } else { theme::TEXT3() });
             }
+            name_x += 18.0;
 
             // Not resp.hovered(): that goes false while the pointer is over
-            // the row's own Ã— button, which would make the button vanish.
+            // the row's own × button, which would make the button vanish.
             let hovered_row = ui.rect_contains_pointer(rect) && !dragging;
             let show_x = hovered_row && row.kind == NodeKind::Folder && !editing;
-            let right_pad = if show_x { 28.0 } else { 8.0 };
+            let right_pad = if editing { 8.0 } else { 34.0 };
 
             if editing {
                 let edit_rect = Rect::from_min_max(pos2(name_x - 4.0, rect.top() + 2.0), pos2(rect.right() - 4.0, rect.bottom() - 2.0));
                 let (_, text) = app.sb.editing.as_mut().unwrap();
                 let te = egui::TextEdit::singleline(text)
-                    .font(theme::font(13.0))
+                    .font(theme::font(12.5))
                     .margin(egui::Margin::symmetric(4, 1))
                     .id(Id::new("folder-rename"));
                 let r = ui.put(edit_rect, te);
@@ -345,16 +334,21 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 };
                 // Only top-level rows are bold — not added folders nested
                 // inside others.
-                let font = if row.depth == 0 { theme::font_semibold(13.0) } else { theme::font(13.0) };
+                let font = if row.depth == 0 { theme::font_semibold(12.5) } else { theme::font(12.5) };
                 let g = widgets::elided(p, &row.name, font, col, rect.right() - right_pad - name_x);
                 p.galley(pos2(name_x, rect.center().y - g.size().y / 2.0), g, col);
+                // How many songs; the × takes its place while pointed at.
+                if !show_x {
+                    let n = app.folder_counts.get(&row.key).copied().unwrap_or(0);
+                    p.text(pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, n.to_string(), theme::font(11.0), theme::TEXT3());
+                }
             }
 
             if dragging || editing || over_menu {
                 continue;
             }
 
-            // Remove (Ã—) on hover â€” only Disc's list, never the files.
+            // Remove (×) on hover — only Disc's list, never the files.
             let mut consumed = false;
             if show_x {
                 let xr = Rect::from_center_size(pos2(rect.right() - 13.0, rect.center().y), vec2(20.0, 20.0));
@@ -362,7 +356,7 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 crate::widgets::hand(&xresp, true);
                 let p = ui.painter();
                 if xresp.hovered() {
-                    p.rect_filled(xr, 4.0, theme::BG_ACTIVE());
+                    p.rect_filled(xr, 3.0, theme::ACTIVE());
                 }
                 let c = xr.center();
                 let d = 3.5;
@@ -531,8 +525,8 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             }
             Some(DropTarget::Into(k)) => {
                 if let Some((_, r)) = find(k) {
-                    p.rect_filled(r, 5.0, egui::Color32::from_white_alpha(18));
-                    p.rect_stroke(r, 5.0, Stroke::new(1.5, theme::ACCENT()), StrokeKind::Inside);
+                    p.rect_filled(r, theme::RADIUS, theme::HOVER());
+                    p.rect_stroke(r, theme::RADIUS, Stroke::new(1.5, theme::ACCENT()), StrokeKind::Inside);
                 }
             }
             Some(DropTarget::End) => {
@@ -551,10 +545,8 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 .order(egui::Order::Tooltip)
                 .interactable(false)
                 .show(ctx, |ui| {
-                    egui::Frame::new()
-                        .fill(theme::BG_ACTIVE())
-                        .stroke(Stroke::new(1.0, theme::BORDER()))
-                        .corner_radius(egui::CornerRadius::same(6))
+                    widgets::popup_frame(0)
+                        .corner_radius(egui::CornerRadius::same(8))
                         .inner_margin(egui::Margin::symmetric(10, 5))
                         .show(ui, |ui| {
                             ui.label(egui::RichText::new(label).font(theme::font_semibold(12.5)).color(theme::TEXT()));
@@ -668,8 +660,8 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.add_space(6.0);
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(bar, 8.0, theme::BG_PANEL_ALT());
-        p.rect_stroke(bar, 8.0, Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
+        p.rect_filled(bar, theme::RADIUS, theme::FIELD());
+        p.rect_stroke(bar, theme::RADIUS, Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
         p.text(
             pos2(bar.left() + 12.0, bar.center().y),
             Align2::LEFT_CENTER,
@@ -683,7 +675,7 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         let br = Rect::from_min_max(pos2(bar.right() - 6.0 - w, bar.top() + 5.0), pos2(bar.right() - 6.0, bar.bottom() - 5.0));
         let resp = ui.interact(br, Id::new("sel-remove"), Sense::click());
         let p = ui.painter();
-        p.rect_filled(br, 6.0, if resp.hovered() { theme::ACCENT_HOVER() } else { theme::ACCENT() });
+        p.rect_filled(br, theme::RADIUS, if resp.hovered() { theme::ACCENT_HOVER() } else { theme::ACCENT() });
         p.text(br.center(), Align2::CENTER_CENTER, label, font, theme::ACCENT_TEXT());
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             if ids.is_empty() {
@@ -695,186 +687,72 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     }
 }
 
-/// Bottom of the column: the version, the theme picker, and an Update
-/// button when a newer release is out.
+/// Bottom of the column: Settings, and the Claude and theme icons. While a
+/// newer release is out, an Update button sits on its own line above.
 fn footer(app: &mut DiscApp, ui: &mut egui::Ui) {
     use crate::update::{Status, VERSION};
-    let frame = egui::Frame::new().fill(theme::BG_PANEL());
-    egui::Panel::bottom("sidebar-footer").exact_size(30.0).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
+    let status = app.updater.status();
+    // Checked automatically at launch: nothing to show unless there's an
+    // update (or one is being installed).
+    let (label, ready) = match &status {
+        Status::Available(rel) => (format!("Update to {}", rel.version), true),
+        Status::Downloading(v) => (format!("Downloading {v}…"), false),
+        Status::Ready(_) => ("Restarting…".to_string(), false),
+        Status::Idle | Status::Checking | Status::UpToDate | Status::Failed(_) => (String::new(), false),
+    };
+    let extra = if label.is_empty() { 0.0 } else { 34.0 };
+    egui::Panel::bottom("sidebar-footer").exact_size(36.0 + extra).resizable(false).show_separator_line(false).frame(egui::Frame::NONE).show(ui, |ui| {
         let r = ui.max_rect();
-        let p = ui.painter().clone();
-        p.line_segment([pos2(r.left(), r.top()), pos2(r.right(), r.top())], Stroke::new(1.0, theme::GUIDE()));
-        let ver = p.text(
-            pos2(r.left() + 8.0, r.center().y + 2.0),
-            Align2::LEFT_CENTER,
-            format!("Disc Lite {VERSION}"),
-            theme::font(11.5),
-            theme::TEXT3(),
-        );
-        theme_picker(app, ui, pos2(ver.right() + 16.0, r.center().y + 2.0));
-        claude_menu(app, ui, pos2(ver.right() + 42.0, r.center().y + 2.0));
+        ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, theme::GUIDE()));
+        let row = Rect::from_min_max(pos2(r.left(), r.bottom() - 31.0), pos2(r.right(), r.bottom() - 5.0));
+        let cy = row.center().y;
+        crate::ui_settings::show(app, ui, Rect::from_min_max(row.min, pos2(row.right() - 62.0, row.bottom())));
+        claude_menu(app, ui, pos2(row.right() - 43.0, cy));
+        crate::ui_theme::show(app, ui, pos2(row.right() - 13.0, cy));
 
-        let status = app.updater.status();
-        // Checked automatically at launch: nothing to show unless there's an
-        // update (or one is being installed).
-        let (label, clickable, highlight) = match &status {
-            Status::Available(rel) => (format!("Update to {}", rel.version), true, true),
-            Status::Downloading(v) => (format!("Downloading {v}â€¦"), false, false),
-            Status::Ready(_) => ("Restartingâ€¦".to_string(), false, false),
-            Status::Idle | Status::Checking | Status::UpToDate | Status::Failed(_) => return,
-        };
-        let font = theme::font_semibold(11.5);
-        let w = p.layout_no_wrap(label.clone(), font.clone(), theme::TEXT()).size().x + 16.0;
-        let br = Rect::from_min_max(pos2(r.right() - 2.0 - w, r.top() + 5.0), pos2(r.right() - 2.0, r.bottom() - 1.0));
-        let resp = ui.interact(br, Id::new("check-updates"), if clickable { Sense::click() } else { Sense::hover() });
-        crate::widgets::hand(&resp, clickable);
-        let p = ui.painter();
-        if highlight {
-            p.rect_filled(br, 6.0, if resp.hovered() { theme::ACCENT_HOVER() } else { theme::ACCENT() });
-        } else if clickable && resp.hovered() {
-            p.rect_filled(br, 6.0, theme::BG_HOVER());
+        if label.is_empty() {
+            return;
         }
-        let col = if highlight {
-            theme::ACCENT_TEXT()
-        } else if clickable && resp.hovered() {
-            theme::TEXT()
-        } else {
-            theme::TEXT2()
+        let br = Rect::from_min_size(r.min + vec2(0.0, 7.0), vec2(r.width(), 27.0));
+        let resp = ui.interact(br, Id::new("check-updates"), if ready { Sense::click() } else { Sense::hover() });
+        crate::widgets::hand(&resp, ready);
+        let p = ui.painter();
+        let (bg, fg) = match (ready, resp.hovered()) {
+            (true, true) => (theme::ACCENT_HOVER(), theme::ACCENT_TEXT()),
+            (true, false) => (theme::ACCENT(), theme::ACCENT_TEXT()),
+            _ => (theme::FIELD(), theme::TEXT2()),
         };
-        p.text(br.center(), Align2::CENTER_CENTER, label, font, col);
-        if resp.clicked() {
-            match status {
-                Status::Available(rel) => {
-                    app.confirm = Some((
-                        Confirm {
-                            title: format!("Update to Disc Lite {}?", rel.version),
-                            message: format!(
-                                "You have {VERSION}. Disc Lite will download the new version, then close and reopen itself. Your folders and settings stay as they are."
-                            ),
-                            confirm_label: "Update".into(),
-                        },
-                        PendingConfirm::Update(rel),
-                    ));
-                }
-                _ => {}
-            }
+        p.rect_filled(br, theme::RADIUS, bg);
+        p.text(br.center(), Align2::CENTER_CENTER, label, theme::font_semibold(12.0), fg);
+        if let (true, Status::Available(rel)) = (resp.clicked(), status) {
+            app.confirm = Some((
+                Confirm {
+                    title: format!("Update to Disc Lite {}?", rel.version),
+                    message: format!(
+                        "You have {VERSION}. Disc Lite will download the new version, then close and reopen itself. Your folders and settings stay as they are."
+                    ),
+                    confirm_label: "Update".into(),
+                },
+                PendingConfirm::Update(rel),
+            ));
         }
     });
-}
-
-/// The low-key palette icon, and the small theme menu it opens above it.
-fn theme_picker(app: &mut DiscApp, ui: &mut egui::Ui, center: egui::Pos2) {
-    let r = Rect::from_center_size(center, vec2(24.0, 24.0));
-    let resp = ui.interact(r, Id::new("theme-icon"), Sense::click());
-    crate::widgets::hand(&resp, true);
-    let open = app.theme_menu_open;
-    let p = ui.painter();
-    if open || resp.hovered() {
-        p.rect_filled(r, 6.0, theme::BG_HOVER());
-    }
-    let col = if open || resp.hovered() { theme::TEXT() } else { theme::TEXT3() };
-    let hole = if open || resp.hovered() { theme::BG_HOVER() } else { theme::BG_PANEL() };
-    icons::palette(p, r.center(), 15.0, col, hole);
-    let resp = resp.on_hover_text("Theme");
-    if resp.clicked() {
-        app.theme_menu_open = !app.theme_menu_open;
-        app.ai_menu_open = false;
-    }
-    if !app.theme_menu_open {
-        app.theme_menu_rect = None;
-        return;
-    }
-
-    let ctx = ui.ctx().clone();
-    let mut chosen: Option<&'static str> = None;
-    let area = egui::Area::new(Id::new("theme-menu"))
-        .order(egui::Order::Foreground)
-        .pivot(Align2::LEFT_BOTTOM)
-        .fixed_pos(pos2(r.left() - 4.0, r.top() - 6.0))
-        .show(&ctx, |ui| {
-            egui::Frame::new()
-                .fill(theme::BG_PANEL_ALT())
-                .stroke(Stroke::new(1.0, theme::BORDER()))
-                .corner_radius(egui::CornerRadius::same(10))
-                .inner_margin(egui::Margin::same(6))
-                .shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: egui::Color32::from_black_alpha(140) })
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-                    let (head, _) = ui.allocate_exact_size(vec2(180.0, 22.0), Sense::hover());
-                    ui.painter().text(
-                        pos2(head.left() + 8.0, head.center().y),
-                        Align2::LEFT_CENTER,
-                        "THEME",
-                        theme::font_semibold(10.5),
-                        theme::TEXT3(),
-                    );
-                    for t in &theme::THEMES {
-                        let (row, _) = ui.allocate_exact_size(vec2(180.0, 32.0), Sense::hover());
-                        let rr = ui.interact(row, Id::new(("theme-row", t.id)), Sense::click());
-                        crate::widgets::hand(&rr, true);
-                        let current = theme::current().id == t.id;
-                        let p = ui.painter();
-                        if rr.hovered() {
-                            p.rect_filled(row, 6.0, theme::BG_HOVER());
-                        }
-                        // Swatch: background, panel and accent of that theme.
-                        let sx = row.left() + 14.0;
-                        let cy = row.center().y;
-                        for (i, c) in [t.bg_app, t.bg_active, t.accent].into_iter().enumerate() {
-                            let cc = pos2(sx + i as f32 * 9.0, cy);
-                            p.circle_filled(cc, 7.0, c);
-                            p.circle_stroke(cc, 7.0, Stroke::new(1.0, t.border));
-                        }
-                        p.text(
-                            pos2(row.left() + 46.0, cy),
-                            Align2::LEFT_CENTER,
-                            t.label,
-                            if current { theme::font_semibold(13.0) } else { theme::font(13.0) },
-                            if current { theme::TEXT() } else { theme::TEXT2() },
-                        );
-                        if current {
-                            // Check mark.
-                            let c = pos2(row.right() - 16.0, cy);
-                            let st = Stroke::new(1.6, theme::TEXT());
-                            p.line_segment([c + vec2(-4.5, 0.0), c + vec2(-1.5, 3.0)], st);
-                            p.line_segment([c + vec2(-1.5, 3.0), c + vec2(4.5, -3.5)], st);
-                        }
-                        if rr.clicked() {
-                            chosen = Some(t.id);
-                        }
-                    }
-                });
-        });
-    app.theme_menu_rect = Some(area.response.rect);
-    if let Some(id) = chosen {
-        app.set_theme(&ctx, id);
-    }
-    // Close on Escape, or a click anywhere outside the menu and the icon.
-    let clicked_outside = ctx.input(|i| i.pointer.any_click())
-        && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|pos| !area.response.rect.contains(pos) && !r.contains(pos));
-    if clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        app.theme_menu_open = false;
-    }
 }
 
 /// The sparkle icon, and the "Connect to Claude" popup it opens: adds Disc
 /// Lite as a connector in the Claude apps found on this computer.
 fn claude_menu(app: &mut DiscApp, ui: &mut egui::Ui, center: egui::Pos2) {
     use crate::claude_setup::{self, State};
-    let r = Rect::from_center_size(center, vec2(24.0, 24.0));
-    let resp = ui.interact(r, Id::new("claude-icon"), Sense::click());
-    crate::widgets::hand(&resp, true);
+    let r = Rect::from_center_size(center, vec2(26.0, 26.0));
     let open = app.ai_menu_open;
-    let lit = open || resp.hovered();
-    let p = ui.painter();
-    if lit {
-        p.rect_filled(r, 6.0, theme::BG_HOVER());
-    }
-    icons::sparkle(p, r.center(), 15.0, if lit { theme::TEXT() } else { theme::TEXT3() });
-    let resp = resp.on_hover_text("Connect to Claude");
+    let resp = widgets::icon_button(ui, r, Id::new("claude-icon"), true, |p, c, col| {
+        icons::sparkle(p, c, 15.0, if open { theme::ACCENT() } else { col })
+    })
+    .on_hover_text("Connect to Claude");
     if resp.clicked() {
-        app.ai_menu_open = !app.ai_menu_open;
-        app.theme_menu_open = false;
+        let open = !app.ai_menu_open;
+        app.close_popups(ui.ctx());
+        app.ai_menu_open = open;
         if app.ai_menu_open {
             app.ai_targets = claude_setup::targets();
         }
@@ -892,14 +770,9 @@ fn claude_menu(app: &mut DiscApp, ui: &mut egui::Ui, center: egui::Pos2) {
     let area = egui::Area::new(Id::new("claude-menu"))
         .order(egui::Order::Foreground)
         .pivot(Align2::LEFT_BOTTOM)
-        .fixed_pos(pos2(r.left() - 30.0, r.top() - 6.0))
+        .fixed_pos(pos2(8.0, r.top() - 8.0))
         .show(&ctx, |ui| {
-            egui::Frame::new()
-                .fill(theme::BG_PANEL_ALT())
-                .stroke(Stroke::new(1.0, theme::BORDER()))
-                .corner_radius(egui::CornerRadius::same(10))
-                .inner_margin(egui::Margin::same(14))
-                .shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: egui::Color32::from_black_alpha(140) })
+            widgets::popup_frame(16)
                 .show(ui, |ui| {
                     ui.set_width(W);
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -939,7 +812,7 @@ fn claude_menu(app: &mut DiscApp, ui: &mut egui::Ui, center: egui::Pos2) {
                         p.text(row.right_center(), Align2::RIGHT_CENTER, status, theme::font(12.0), theme::TEXT3());
                     }
                     ui.add_space(12.0);
-                    let kind = if all_connected { widgets::ButtonKind::Ghost } else { widgets::ButtonKind::Primary };
+                    let kind = if all_connected { widgets::ButtonKind::Secondary } else { widgets::ButtonKind::Primary };
                     let label = if all_connected { "Disconnect" } else { "Connect" };
                     if widgets::button(ui, label, kind, true, None).clicked() {
                         clicked = Some(!all_connected);

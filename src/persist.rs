@@ -4,9 +4,14 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::model::Folder;
+use crate::theme::{self, ThemeSpec};
 
 fn default_volume() -> f32 {
     0.8
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn default_sort() -> String {
@@ -30,9 +35,16 @@ pub struct Settings {
     pub shuffle: bool,
     /// Repeat the current track instead of moving on.
     pub loop_one: bool,
-    /// Color theme id (see theme::THEMES).
+    /// Color theme id: a built-in one or one of `custom_themes`.
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Themes the user made in the theme editor.
+    pub custom_themes: Vec<ThemeSpec>,
+    /// Mouse wheel speed and drift.
+    pub scroll: crate::scroll::ScrollSettings,
+    /// The dot pattern behind the track list.
+    #[serde(default = "yes")]
+    pub dots: bool,
     /// Track list order: "default" (folder order), "name", "modified", "size", "type".
     #[serde(default = "default_sort")]
     pub sort: String,
@@ -54,6 +66,9 @@ impl Default for Settings {
             shuffle: false,
             loop_one: false,
             theme: default_theme(),
+            custom_themes: Vec::new(),
+            scroll: Default::default(),
+            dots: true,
             sort: default_sort(),
             sort_desc: false,
             tags: Default::default(),
@@ -61,6 +76,43 @@ impl Default for Settings {
             placement: HashMap::new(),
             order: HashMap::new(),
         }
+    }
+}
+
+impl Settings {
+    /// The theme with this id; the default one if there's no such theme.
+    pub fn theme_spec(&self, id: &str) -> ThemeSpec {
+        let mut all = theme::builtins();
+        all.extend(self.custom_themes.iter().cloned());
+        let i = all.iter().position(|t| t.id == id).unwrap_or(0);
+        all.swap_remove(i)
+    }
+
+    /// Adds a theme of the user's, or updates it if it's one of theirs
+    /// already. Built-in themes are never changed. Returns its id.
+    pub fn save_theme(&mut self, mut spec: ThemeSpec) -> String {
+        spec.name = spec.name.trim().to_string();
+        if spec.name.is_empty() {
+            spec.name = "My theme".into();
+        }
+        if let Some(t) = self.custom_themes.iter_mut().find(|t| t.id == spec.id) {
+            *t = spec.clone();
+            return spec.id;
+        }
+        // "My theme", "My theme 2", ...
+        let base = spec.name.clone();
+        let mut n = 1;
+        while self.custom_themes.iter().any(|t| t.name == spec.name) {
+            n += 1;
+            spec.name = format!("{base} {n}");
+        }
+        let mut k = 1;
+        while self.custom_themes.iter().any(|t| t.id == format!("custom-{k}")) {
+            k += 1;
+        }
+        spec.id = format!("custom-{k}");
+        self.custom_themes.push(spec.clone());
+        spec.id
     }
 }
 
@@ -100,5 +152,35 @@ pub fn save(settings: &Settings) {
     let tmp = dir.join("disc-lite-settings.json.tmp");
     if std::fs::write(&tmp, json).is_ok() {
         let _ = std::fs::rename(&tmp, settings_path());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_themes() {
+        let mut s = Settings::default();
+        let velvet = s.theme_spec("velvet");
+        // A copy of a built-in becomes the user's own; the built-in stays.
+        let id = s.save_theme(ThemeSpec { name: "  My Velvet ".into(), light: true, ..velvet.clone() });
+        assert_eq!(s.theme_spec(&id).name, "My Velvet");
+        assert_eq!(s.theme_spec("velvet"), velvet);
+        // Saving it again updates it rather than adding another.
+        let again = s.save_theme(ThemeSpec { name: "Renamed".into(), ..s.theme_spec(&id) });
+        assert_eq!((again, s.custom_themes.len()), (id.clone(), 1));
+        // Same name twice gets a number; no name gets one.
+        let b = s.save_theme(ThemeSpec { name: "Renamed".into(), ..Default::default() });
+        assert_eq!(s.theme_spec(&b).name, "Renamed 2");
+        let c = s.save_theme(ThemeSpec { name: " ".into(), ..Default::default() });
+        assert_eq!(s.theme_spec(&c).name, "My theme");
+        assert!(id != b && b != c);
+        // They survive a restart, and an unknown theme means the default.
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.custom_themes, s.custom_themes);
+        assert_eq!(back.theme_spec("gone").id, "mono");
+        // Settings from before custom themes still load.
+        assert!(serde_json::from_str::<Settings>(r#"{"theme":"plum"}"#).unwrap().custom_themes.is_empty());
     }
 }

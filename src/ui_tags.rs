@@ -2,7 +2,7 @@
 //! Edit Tags…), and the small
 //! tag chips drawn on track rows.
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Id, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::app::DiscApp;
 use crate::model::TrackRef;
@@ -60,18 +60,13 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
     let mut close = false;
     let mut picked: Option<TagPick> = None;
 
-    let frame = egui::Frame::new()
-        .fill(theme::BG_PANEL_ALT())
-        .stroke(Stroke::new(1.0, theme::BORDER()))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(20));
     let resp = egui::Modal::new(Id::new("tag-editor"))
-        .frame(frame)
+        .frame(widgets::dialog_frame())
         .backdrop_color(Color32::from_black_alpha(150))
         .show(ctx, |ui| {
             ui.set_width(400.0);
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            ui.label(egui::RichText::new("Tags").font(theme::font_semibold(16.0)).color(theme::TEXT()));
+            ui.label(egui::RichText::new("Tags").font(theme::font_semibold(14.0)).color(theme::TEXT()));
             ui.add(egui::Label::new(egui::RichText::new(&subtitle).font(theme::font(12.5)).color(theme::TEXT3())).truncate());
             ui.add_space(8.0);
 
@@ -101,12 +96,12 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
                         }
                         let p = ui.painter();
                         if on_all {
-                            p.rect_filled(r, CHIP_H / 2.0, if body_hovered { theme::BG_ACTIVE() } else { theme::BG_HOVER() });
+                            p.rect_filled(r, theme::RADIUS, if body_hovered { theme::ACTIVE() } else { theme::HOVER() });
                         } else {
                             if body_hovered {
-                                p.rect_filled(r, CHIP_H / 2.0, theme::BG_HOVER());
+                                p.rect_filled(r, theme::RADIUS, theme::HOVER());
                             }
-                            p.rect_stroke(r, CHIP_H / 2.0, Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
+                            p.rect_stroke(r, theme::RADIUS, Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
                         }
                         let g = p.text(pos2(r.left() + 9.0, r.center().y), Align2::LEFT_CENTER, t, font.clone(), theme::TEXT());
                         if !on_all {
@@ -134,20 +129,9 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
 
             // Text box: Enter adds (commas add several at once).
             let ed = app.tag_editor.as_mut().unwrap();
-            let (br, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+            let (br, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
             let edit_id = Id::new("tag-input");
-            let focused = ctx.memory(|m| m.has_focus(edit_id));
-            ui.painter().rect_filled(br, 7.0, theme::BG_PANEL());
-            ui.painter().rect_stroke(br, 7.0, Stroke::new(1.0, if focused { theme::TEXT3() } else { theme::BORDER() }), StrokeKind::Inside);
-            let r = ui.put(
-                br.shrink2(vec2(10.0, 4.0)),
-                egui::TextEdit::singleline(&mut ed.input)
-                    .id(edit_id)
-                    .frame(egui::Frame::NONE)
-                    .font(theme::font(13.0))
-                    .hint_text(egui::RichText::new("Add a tag, then Enter (e.g. epic, intro)").color(theme::TEXT3()))
-                    .vertical_align(egui::Align::Center),
-            );
+            let r = widgets::text_field(ui, br, edit_id, &mut ed.input, "Add a tag, then Enter (e.g. epic, intro)", 0.0);
             if !ed.focus_requested {
                 ed.focus_requested = true;
                 r.request_focus();
@@ -165,7 +149,7 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
             // Tags from the rest of the library, one click to add.
             if !suggestions.is_empty() {
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new("YOUR TAGS").font(theme::font_semibold(10.5)).color(theme::TEXT3()));
+                ui.label(egui::RichText::new("Your tags").font(theme::font(11.5)).color(theme::TEXT3()));
                 ui.horizontal_wrapped(|ui| {
                     for t in &suggestions {
                         let size = chip_rect(ui, t, &font, 10.0);
@@ -173,9 +157,9 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
                         widgets::hand(&resp, true);
                         let p = ui.painter();
                         if resp.hovered() {
-                            p.rect_filled(r, CHIP_H / 2.0, theme::BG_HOVER());
+                            p.rect_filled(r, theme::RADIUS, theme::HOVER());
                         }
-                        p.rect_stroke(r, CHIP_H / 2.0, Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
+                        p.rect_stroke(r, theme::RADIUS, Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
                         p.text(pos2(r.left() + 9.0, r.center().y), Align2::LEFT_CENTER, format!("+ {t}"), font.clone(), theme::TEXT2());
                         tag_menu(&resp, t, &mut picked);
                         if resp.clicked() {
@@ -225,7 +209,7 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
 /// that was clicked (or right-clicked → delete), and where the chips ended.
 pub fn row_chips(ui: &mut egui::Ui, tags: &[String], x: f32, y_center: f32, max_x: f32, salt: &str) -> ChipEvents {
     let font = theme::font(11.0);
-    let h = 17.0;
+    let h = 16.0;
     let mut x = x;
     let mut ev = ChipEvents::default();
     for (i, t) in tags.iter().enumerate() {
@@ -244,7 +228,7 @@ pub fn row_chips(ui: &mut egui::Ui, tags: &[String], x: f32, y_center: f32, max_
         let resp = ui.interact(r, Id::new(("tag-chip", salt, i)), Sense::click());
         widgets::hand(&resp, true);
         let p = ui.painter();
-        p.rect_filled(r, h / 2.0, if resp.hovered() { theme::BG_ACTIVE() } else { theme::BG_HOVER() });
+        p.rect_filled(r, 3.0, if resp.hovered() { theme::ACTIVE() } else { theme::HOVER() });
         p.text(r.center(), Align2::CENTER_CENTER, t, font.clone(), if resp.hovered() { theme::TEXT() } else { theme::TEXT2() });
         let resp = resp.on_hover_text(format!("Show everything tagged \"{t}\"  ·  right-click for more"));
         tag_menu(&resp, t, &mut ev.pick);
@@ -320,36 +304,21 @@ pub fn show_rename(app: &mut DiscApp, ctx: &egui::Context) {
     let mut submit = false;
     let mut cancel = false;
 
-    let frame = egui::Frame::new()
-        .fill(theme::BG_PANEL_ALT())
-        .stroke(Stroke::new(1.0, theme::BORDER()))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(20));
     let resp = egui::Modal::new(Id::new("tag-rename"))
-        .frame(frame)
+        .frame(widgets::dialog_frame())
         .backdrop_color(Color32::from_black_alpha(150))
         .show(ctx, |ui| {
             ui.set_width(360.0);
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            ui.label(egui::RichText::new(format!("Rename \u{201c}{old}\u{201d}")).font(theme::font_semibold(16.0)).color(theme::TEXT()));
+            ui.label(egui::RichText::new(format!("Rename \u{201c}{old}\u{201d}")).font(theme::font_semibold(14.0)).color(theme::TEXT()));
             let songs = if n == 1 { "1 song".to_string() } else { format!("{n} songs") };
             ui.label(egui::RichText::new(format!("On {songs}. The new name applies to all of them.")).font(theme::font(12.5)).color(theme::TEXT3()));
             ui.add_space(8.0);
 
             let st = app.tag_rename.as_mut().unwrap();
-            let (br, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+            let (br, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
             let edit_id = Id::new("tag-rename-input");
-            let focused = ctx.memory(|m| m.has_focus(edit_id));
-            ui.painter().rect_filled(br, 7.0, theme::BG_PANEL());
-            ui.painter().rect_stroke(br, 7.0, Stroke::new(1.0, if focused { theme::TEXT3() } else { theme::BORDER() }), StrokeKind::Inside);
-            let r = ui.put(
-                br.shrink2(vec2(10.0, 4.0)),
-                egui::TextEdit::singleline(&mut st.input)
-                    .id(edit_id)
-                    .frame(egui::Frame::NONE)
-                    .font(theme::font(13.0))
-                    .vertical_align(egui::Align::Center),
-            );
+            let r = widgets::text_field(ui, br, edit_id, &mut st.input, "", 0.0);
             if !st.focus_requested {
                 st.focus_requested = true;
                 r.request_focus();
