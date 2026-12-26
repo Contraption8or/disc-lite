@@ -47,9 +47,9 @@ fn main() -> eframe::Result {
         .with_drag_and_drop(true)
         // We draw our own title bar (see titlebar.rs).
         .with_decorations(false);
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/disc-icon-64.png")) {
-        viewport = viewport.with_icon(std::sync::Arc::new(icon));
-    }
+    // An empty icon keeps eframe from setting its own; titlebar.rs loads ours
+    // from the exe, at the size the display needs.
+    viewport = viewport.with_icon(std::sync::Arc::new(egui::IconData::default()));
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native("Disc Lite", options, Box::new(|cc| Ok(Box::new(app::DiscApp::new(cc)))))
 }

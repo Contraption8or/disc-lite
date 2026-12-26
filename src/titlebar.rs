@@ -138,6 +138,28 @@ fn resize_edges(ctx: &egui::Context) {
     }
 }
 
+/// Gives the window the exe's own icon (the taskbar and Alt+Tab show it),
+/// picking the drawing made for this display's scaling.
+#[cfg(windows)]
+fn set_window_icon(hwnd: *mut std::ffi::c_void) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*};
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: hwnd is our own live window; the icons are kept for good.
+    ONCE.call_once(|| unsafe {
+        let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+        // 24 is what the Windows 11 taskbar draws.
+        for (kind, size) in [(ICON_BIG, 24), (ICON_SMALL, 16)] {
+            let px = size * dpi / 96;
+            // Resource 1 is the icon build.rs embeds.
+            let icon = LoadImageW(GetModuleHandleW(std::ptr::null()), 1 as _, IMAGE_ICON, px, px, LR_DEFAULTCOLOR);
+            if !icon.is_null() {
+                SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
+            }
+        }
+    });
+}
+
 /// Windows 11 touches: rounded corners and a subtle border that blends into
 /// the title bar.
 /// Returns false if the window handle wasn't ready yet (try next frame).
@@ -159,6 +181,7 @@ pub fn apply(frame: &eframe::Frame, p: &Palette) -> bool {
         let hwnd = w.hwnd.get() as *mut c_void;
         #[cfg(target_pointer_width = "64")]
         no_top_gap::install(hwnd);
+        set_window_icon(hwnd);
         // Barely lighter than the title bar, so the top edge melts into the bar
         // (like Discord) instead of drawing a bright line around the window.
         let bar = p.top_edge();

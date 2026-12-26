@@ -133,5 +133,6 @@ run against a throwaway profile instead.
 - `src/eyedropper.rs` — picking a color off the screen
 - `src/theme.rs` — themes and the colors worked out from them;
   `src/ui_theme.rs` — the theme gallery and editor
+- `examples/icon.rs` — draws the app icon (`cargo run --example icon`)
 - `src/icons.rs`, `src/widgets.rs` — painted icons, shared widgets
 - `src/shots.rs` — test only: draws the app into PNGs without a window

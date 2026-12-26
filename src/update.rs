@@ -75,17 +75,32 @@ fn free_old_path(exe: &std::path::Path) -> Option<PathBuf> {
 }
 
 /// Deletes leftovers from earlier updates (`.old`, `.old2`, ... and a stray
-/// `.new`); any still running stay until a later launch.
-fn clean_leftovers(exe: &std::path::Path) {
+/// `.new`); any still running stay until a later launch. Returns whether
+/// there were any.
+fn clean_leftovers(exe: &std::path::Path) -> bool {
     let _ = std::fs::remove_file(new_path(exe));
-    let (Some(dir), Some(name)) = (exe.parent(), exe.file_name()) else { return };
+    let (Some(dir), Some(name)) = (exe.parent(), exe.file_name()) else { return false };
     let prefix = format!("{}.old", name.to_string_lossy()).to_lowercase();
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    let mut found = false;
     for e in rd.flatten() {
         let f = e.file_name().to_string_lossy().to_lowercase();
         if f.strip_prefix(&prefix).is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit())) {
+            found = true;
             let _ = std::fs::remove_file(e.path());
         }
+    }
+    found
+}
+
+/// Windows remembers what icon a file had; this makes it look again, in case
+/// the update brought a new one.
+fn refresh_icons() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+        // SAFETY: this event takes no data.
+        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
     }
 }
 
@@ -99,7 +114,9 @@ impl Updater {
     pub fn new() -> Self {
         // Leftover from the update that launched this version.
         if let Ok(exe) = std::env::current_exe() {
-            clean_leftovers(&exe);
+            if clean_leftovers(&exe) {
+                refresh_icons();
+            }
         }
         Self { status: Arc::new(Mutex::new(Status::Idle)) }
     }
