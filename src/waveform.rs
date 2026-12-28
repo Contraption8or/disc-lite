@@ -65,7 +65,17 @@ pub struct Waveforms {
     state: Arc<Mutex<HashMap<String, Wave>>>,
     queue: Arc<(Mutex<Vec<Job>>, Condvar)>,
     disk: Arc<Mutex<DiskCache>>,
+    lengths: Arc<Mutex<Lengths>>,
+    length_tx: crossbeam_channel::Sender<Job>,
     cache_path: PathBuf,
+}
+
+/// How long tracks are, read from the files' headers for sorting (much
+/// quicker than decoding them). None = the header doesn't say.
+#[derive(Default)]
+struct Lengths {
+    known: HashMap<String, Option<f64>>,
+    waiting: usize,
 }
 
 impl Waveforms {
@@ -110,11 +120,39 @@ impl Waveforms {
                         None => Wave::Failed,
                     },
                 };
-                state.lock().unwrap().insert(job.id, result);
+                let mut state = state.lock().unwrap();
+                if stamp(&job.path) == st {
+                    state.insert(job.id, result);
+                } else {
+                    // Written to in the meantime: read it again when it's
+                    // next on screen.
+                    state.remove(&job.id);
+                }
+                drop(state);
                 ctx.request_repaint();
             });
         }
-        Self { state, queue, disk, cache_path }
+        let lengths: Arc<Mutex<Lengths>> = Arc::default();
+        let (length_tx, rx) = crossbeam_channel::unbounded::<Job>();
+        for _ in 0..2 {
+            let (rx, lengths, disk, ctx) = (rx.clone(), lengths.clone(), disk.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    let cached = stamp(&job.path).and_then(|s| {
+                        let d = disk.lock().unwrap();
+                        d.entries.get(&job.id).filter(|(cs, _)| *cs == s).map(|(_, p)| p.duration)
+                    });
+                    let len = cached.or_else(|| header_length(&job.path));
+                    let mut l = lengths.lock().unwrap();
+                    l.known.insert(job.id, len);
+                    l.waiting -= 1;
+                    if l.waiting == 0 {
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        }
+        Self { state, queue, disk, lengths, length_tx, cache_path }
     }
 
     /// Current state for a track, queueing a decode the first time it's
@@ -132,15 +170,43 @@ impl Waveforms {
         Wave::Pending
     }
 
-    /// Already-decoded duration, if known (no decode is queued by this).
+    /// The track's length, if it's known yet (this doesn't go and find out).
     pub fn duration(&self, id: &str) -> Option<f64> {
-        match self.state.lock().unwrap().get(id) {
-            Some(Wave::Ready(p)) => Some(p.duration),
-            _ => None,
+        if let Some(Wave::Ready(p)) = self.state.lock().unwrap().get(id) {
+            return Some(p.duration);
         }
+        self.lengths.lock().unwrap().known.get(id).copied().flatten()
     }
 
-    /// Forget a track's waveform (its file changed or was renamed).
+    /// Finds out the lengths of these tracks in the background, except ones
+    /// already looked up. Returns whether there's anything to wait for.
+    pub fn find_lengths<'a>(&self, tracks: impl IntoIterator<Item = (&'a str, &'a Path)>) -> bool {
+        let ready: std::collections::HashSet<String> =
+            self.state.lock().unwrap().iter().filter(|(_, w)| matches!(w, Wave::Ready(_))).map(|(id, _)| id.clone()).collect();
+        let mut l = self.lengths.lock().unwrap();
+        for (id, path) in tracks {
+            if !l.known.contains_key(id) && !ready.contains(id) {
+                l.known.insert(id.to_string(), None);
+                l.waiting += 1;
+                let _ = self.length_tx.send(Job { id: id.to_string(), path: path.to_path_buf() });
+            }
+        }
+        l.waiting > 0
+    }
+
+    pub fn finding_lengths(&self) -> bool {
+        self.lengths.lock().unwrap().waiting > 0
+    }
+
+    /// The file's contents changed: read it again when it's next needed.
+    pub fn forget(&self, id: &str) {
+        self.state.lock().unwrap().remove(id);
+        self.lengths.lock().unwrap().known.remove(id);
+    }
+
+    pub fn failed(&self, id: &str) -> bool {
+        matches!(self.state.lock().unwrap().get(id), Some(Wave::Failed))
+    }
 
     /// A file was renamed: same audio, so keep its peaks under the new id
     /// instead of decoding it again.
@@ -152,6 +218,11 @@ impl Waveforms {
             }
         }
         drop(st);
+        let mut l = self.lengths.lock().unwrap();
+        if let Some(len) = l.known.remove(old) {
+            l.known.insert(new.to_string(), len);
+        }
+        drop(l);
         let mut d = self.disk.lock().unwrap();
         if let Some(e) = d.entries.remove(old) {
             d.entries.insert(new.to_string(), e);
@@ -170,6 +241,20 @@ impl Waveforms {
     }
 }
 
+/// How long a file is, according to its header.
+fn header_length(path: &Path) -> Option<f64> {
+    let file = std::fs::File::open(path).ok()?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let probed = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default()).ok()?;
+    let c = &probed.format.default_track()?.codec_params;
+    let t = c.time_base?.calc_time(c.n_frames?);
+    Some(t.seconds as f64 + t.frac).filter(|d| *d > 0.0)
+}
+
 /// Decodes the whole file and keeps the loudest sample of each slice, for
 /// each side.
 fn decode_peaks(path: &Path) -> Option<Peaks> {
@@ -185,14 +270,15 @@ fn decode_peaks(path: &Path) -> Option<Peaks> {
     let mut format = probed.format;
     let track = format.default_track()?;
     let track_id = track.id;
-    let sample_rate = track.codec_params.sample_rate.unwrap_or(44_100) as u64;
+    // Some files (Apple Lossless) leave this blank; the audio itself knows.
+    let mut sample_rate = track.codec_params.sample_rate.filter(|r| *r > 0).unwrap_or(44_100) as u64;
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .ok()?;
 
     // Peak per 2ms block while decoding; downsampled to BUCKETS at the end.
     // Fine enough that short sound effects still get real detail.
-    let block = (sample_rate / 500).max(1);
+    let mut block = (sample_rate / 500).max(1);
     let mut blocks_l: Vec<f32> = Vec::with_capacity(100_000);
     let mut blocks_r: Vec<f32> = Vec::with_capacity(100_000);
     let (mut max_l, mut max_r, mut in_block, mut total_frames) = (0f32, 0f32, 0u64, 0u64);
@@ -212,6 +298,10 @@ fn decode_peaks(path: &Path) -> Option<Peaks> {
             Err(_) => break,
         };
         let spec = *decoded.spec();
+        if total_frames == 0 && spec.rate > 0 {
+            sample_rate = spec.rate as u64;
+            block = (sample_rate / 500).max(1);
+        }
         let channels = spec.channels.count().max(1);
         let cap = decoded.capacity() as u64;
         if buf.as_ref().is_none_or(|b| b.capacity() < cap as usize * channels) {
@@ -370,5 +460,76 @@ mod tests {
         // Survives a cache round trip.
         let back = unpack(&p.left.iter().map(|v| pack(*v)).collect::<Vec<_>>());
         assert!((back[a] - p.left[a]).abs() < 0.02);
+    }
+
+    /// The same tone as an AIFF: big-endian samples, 80-bit sample rate.
+    fn write_aiff(path: &Path) {
+        let rate = 44_100u32;
+        let mut data = Vec::new();
+        for i in 0..rate * 2 {
+            let s = ((i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 20_000.0) as i16;
+            data.extend_from_slice(&s.to_be_bytes());
+            data.extend_from_slice(&0i16.to_be_bytes());
+        }
+        let mut f = Vec::new();
+        f.extend_from_slice(b"FORM");
+        f.extend_from_slice(&(4 + 26 + 16 + data.len() as u32).to_be_bytes());
+        f.extend_from_slice(b"AIFFCOMM");
+        f.extend_from_slice(&18u32.to_be_bytes());
+        f.extend_from_slice(&2u16.to_be_bytes());
+        f.extend_from_slice(&(rate * 2).to_be_bytes());
+        f.extend_from_slice(&16u16.to_be_bytes());
+        f.extend_from_slice(&[0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0]);
+        f.extend_from_slice(b"SSND");
+        f.extend_from_slice(&(8 + data.len() as u32).to_be_bytes());
+        f.extend_from_slice(&[0; 8]);
+        f.extend_from_slice(&data);
+        std::fs::write(path, f).unwrap();
+    }
+
+    #[test]
+    fn reads_and_plays_aiff() {
+        let path = std::env::temp_dir().join("disc-lite-test.aiff");
+        write_aiff(&path);
+        assert!((header_length(&path).unwrap() - 2.0).abs() < 0.01);
+        let p = decode_peaks(&path).expect("decodes");
+        assert!((p.duration - 2.0).abs() < 0.01);
+        assert!(p.left[800] > 0.5 && p.right[800] < 0.01);
+        crate::audio::check_playable(&path, 1.5);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A real file, for formats that can't be written by hand:
+    /// DISC_LITE_TEST_AUDIO=x.m4a cargo test reads_a_given_file -- --ignored
+    #[test]
+    #[ignore = "needs DISC_LITE_TEST_AUDIO"]
+    fn reads_a_given_file() {
+        let path = PathBuf::from(std::env::var_os("DISC_LITE_TEST_AUDIO").unwrap());
+        let (h, p) = (header_length(&path), decode_peaks(&path).expect("decodes"));
+        println!("header says {h:?}, decoded {}", p.duration);
+        assert!((h.unwrap() - p.duration).abs() < 0.2);
+        crate::audio::check_playable(&path, p.duration * 0.75);
+    }
+
+    #[test]
+    fn a_changed_file_is_read_again() {
+        let path = std::env::temp_dir().join("disc-lite-changed-test.wav");
+        let id = path.to_string_lossy().into_owned();
+        write_panned_wav(&path);
+        let w = Waveforms::new(egui::Context::default(), std::env::temp_dir().join("disc-lite-no-such.cache"));
+        let wait = |w: &Waveforms| {
+            for _ in 0..500 {
+                if let Wave::Ready(p) = w.get(&id, &path) {
+                    return p.duration;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("never decoded");
+        };
+        assert!((wait(&w) - 1.0).abs() < 0.01);
+        write_aiff(&path);
+        w.forget(&id);
+        assert!((wait(&w) - 2.0).abs() < 0.01, "not the old waveform");
+        let _ = std::fs::remove_file(&path);
     }
 }

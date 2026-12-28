@@ -499,3 +499,351 @@ fn shots_themes() {
         s.shot(&format!("main-{}", spec.id));
     }
 }
+
+/// Uses the app like someone would, checking what each step does. Changes
+/// settings and files, so give it a data folder of its own:
+///
+///     DISC_LITE_DATA=<empty dir> cargo test behaviour -- --ignored
+#[test]
+#[ignore = "needs DISC_LITE_DATA, separate from the other two"]
+fn shots_behaviour() {
+    use egui::Key;
+    let mut s = Stage::ready();
+    let ctx = s.ctx.clone();
+    let press = |s: &mut Stage, k: Key, modifiers: Modifiers, repeat: bool| {
+        s.step(vec![Event::Key { key: k, physical_key: None, pressed: true, repeat, modifiers }], modifiers);
+        s.step(vec![Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers }], modifiers);
+        s.settle();
+    };
+    let tap = |s: &mut Stage, k: Key| press(s, k, Modifiers::NONE, false);
+    let type_in = |s: &mut Stage, t: &str| {
+        s.app.search_focus_requested = true;
+        s.settle();
+        s.app.search.clear();
+        s.step(vec![Event::Text(t.into())], Modifiers::NONE);
+        s.settle();
+    };
+    let sel = |s: &Stage| s.app.selected_tracks().iter().map(|t| t.stem.clone()).collect::<Vec<_>>();
+    let playing = |s: &Stage| s.app.current.as_ref().map(|t| t.stem.clone()).unwrap_or_default();
+    let names = |s: &Stage| s.app.view.iter().map(|t| t.stem.clone()).collect::<Vec<_>>();
+    let all = names(&s);
+
+    // Arrows move the selection; nothing plays until asked to.
+    tap(&mut s, Key::ArrowDown);
+    tap(&mut s, Key::ArrowDown);
+    assert_eq!(sel(&s), [all[1].clone()]);
+    assert!(s.app.current.is_none());
+    press(&mut s, Key::ArrowDown, Modifiers::SHIFT, false);
+    press(&mut s, Key::ArrowDown, Modifiers::SHIFT, false);
+    assert_eq!(sel(&s), all[1..4]);
+    press(&mut s, Key::ArrowUp, Modifiers::SHIFT, false);
+    assert_eq!(sel(&s), all[1..3], "shrinks again");
+    // Enter plays; now the arrows play along.
+    tap(&mut s, Key::Enter);
+    assert_eq!(playing(&s), all[2]);
+    tap(&mut s, Key::ArrowDown);
+    assert_eq!((sel(&s), playing(&s)), (vec![all[3].clone()], all[3].clone()));
+    // Held down: only the one it stops on plays.
+    for _ in 0..6 {
+        s.step(vec![Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE }], Modifiers::NONE);
+    }
+    assert_eq!(playing(&s), all[4], "the first press counts, the held ones wait");
+    std::thread::sleep(Duration::from_millis(200));
+    s.settle();
+    assert_eq!(playing(&s), all[9]);
+    // Space pauses, even with another song selected; then it plays that one.
+    s.app.select_track(&s.app.view[2].id.clone(), false, false);
+    tap(&mut s, Key::Space);
+    assert!(!s.app.is_playing() && playing(&s) == all[9]);
+    tap(&mut s, Key::Space);
+    assert!(s.app.is_playing() && playing(&s) == all[2]);
+    tap(&mut s, Key::Space);
+    // Ctrl+Up is the volume, and doesn't move anything.
+    press(&mut s, Key::ArrowUp, Modifiers::COMMAND | Modifiers::CTRL, false);
+    assert!((s.app.settings.volume - 0.05).abs() < 0.001 && sel(&s) == [all[2].clone()]);
+    s.app.set_volume(0.0);
+
+    // The last row scrolls into view.
+    s.size = vec2(1000.0, 480.0);
+    s.settle();
+    for _ in 0..all.len() {
+        tap(&mut s, Key::ArrowDown);
+    }
+    assert_eq!(sel(&s), [all.last().unwrap().clone()]);
+    assert!(s.app.track_scroll.0 > 100.0);
+    s.shot("scrolled-to-end");
+    // Opening another list starts at its top.
+    s.click_id(("row", "f1"));
+    assert_eq!(s.app.track_scroll.0, 0.0);
+    s.size = vec2(1280.0, 800.0);
+    s.settle();
+
+    // Changing the sort while playing: the queue follows, on the same song.
+    s.app.play_all(false);
+    s.app.play_next();
+    let now = playing(&s);
+    s.app.set_sort("length");
+    std::thread::sleep(Duration::from_millis(300));
+    s.settle();
+    let lengths: Vec<f64> = s.app.view.iter().map(|t| s.app.waves.duration(&t.id).unwrap()).collect();
+    assert!(lengths.is_sorted(), "{lengths:?}");
+    assert_eq!(s.app.queue, s.app.view.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
+    assert_eq!((playing(&s), s.app.queue[s.app.queue_index.unwrap()].contains(&now)), (now.clone(), true));
+    s.app.set_sort("default");
+    s.settle();
+    // Shuffle on and off again: back in list order.
+    s.app.toggle_shuffle();
+    s.app.toggle_shuffle();
+    assert_eq!(s.app.queue, s.app.view.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
+
+    // Searching from a folder: everywhere first, then just that folder.
+    type_in(&mut s, "sound door");
+    assert_eq!(names(&s), ["Door, Heavy Wood"], "a folder and a name, from anywhere");
+    type_in(&mut s, "theme");
+    s.shot("search-scope");
+    type_in(&mut s, "v3");
+    assert_eq!(s.app.view.len(), 2);
+    s.click_id("scope-here");
+    assert!(s.app.view.is_empty(), "nothing like it in Score");
+    s.shot("no-match-in-folder");
+    s.click_id("scope-all");
+    assert_eq!(s.app.view.len(), 2);
+    // Files can't be dropped while a search covers the folder.
+    assert!(s.app.import_target().is_none());
+    // Down goes to the results, and Esc back to the folder.
+    s.app.search_focus_requested = true;
+    s.settle();
+    tap(&mut s, Key::ArrowDown);
+    assert_eq!(sel(&s), [names(&s)[0].clone()]);
+    tap(&mut s, Key::Escape);
+    assert!(s.app.search.is_empty() && s.app.active == "f1" && s.app.import_target().is_some());
+    // A tag chip finds just that tag; clicking a folder ends the search.
+    s.app.search_tag("epic");
+    s.settle();
+    assert_eq!(names(&s), ["Iron Meridian", "Rising Tide - Marlow Finch"]);
+    s.shot("tag-search");
+    s.click_id(("row", "f1"));
+    assert!(s.app.search.is_empty() && s.app.view.len() == 8);
+    type_in(&mut s, "glass");
+    s.click_id("search-clear");
+    assert!(s.app.search.is_empty());
+
+    // Keys stay behind a dialog.
+    s.app.ask_delete_tag("epic");
+    s.settle();
+    s.shot("confirm-delete");
+    let was = s.app.is_playing();
+    tap(&mut s, Key::Space);
+    assert_eq!(s.app.is_playing(), was);
+    tap(&mut s, Key::Escape);
+    assert!(s.app.confirm.is_none());
+
+    // Remove three at once with Delete, and bring them back in one go.
+    s.app.sb.focused = false;
+    let ids: Vec<String> = s.app.view[1..4].iter().map(|t| t.id.clone()).collect();
+    let next = s.app.view[4].stem.clone();
+    s.app.select_track(&ids[0], false, false);
+    s.app.select_track(&ids[2], false, true);
+    tap(&mut s, Key::Delete);
+    assert_eq!((s.app.view.len(), sel(&s)), (5, vec![next]));
+    assert!(ids.iter().all(|i| Path::new(i).exists()), "never the files");
+    s.click_id(("nav", "removed"));
+    type_in(&mut s, "a");
+    assert!(s.app.view.iter().all(|t| ids.contains(&t.id)), "a search here stays here");
+    tap(&mut s, Key::Escape);
+    press(&mut s, Key::Z, Modifiers::COMMAND | Modifiers::CTRL, false);
+    assert!(s.app.hidden.is_empty());
+
+    // Right-clicking the waveform opens the row's menu.
+    s.click_id(("row", "f1"));
+    let id = s.app.view[2].id.clone();
+    let r = ctx.read_response(egui::Id::new(("track-wave", &id))).unwrap().rect;
+    s.press(r.center(), PointerButton::Secondary, Modifiers::NONE);
+    assert!(egui::Popup::is_any_open(&ctx));
+    s.shot("wave-menu");
+    tap(&mut s, Key::Escape);
+    // Rows drag from anywhere but their buttons and tags. (There's no window
+    // to drag out of here, so a drag that starts says it couldn't.)
+    let id = s.app.view.iter().find(|t| t.stem == "Glasshouse").unwrap().id.clone();
+    let rect = |k: &str| ctx.read_response(egui::Id::new((k, &id))).unwrap().rect;
+    let row = rect("track");
+    let chip = ctx.read_response(egui::Id::new(("tag-chip", id.as_str(), 0usize))).unwrap().rect;
+    for (from, drags) in [
+        (pos2(row.left() + 80.0, row.top() + 14.0), true),
+        (rect("track-wave").center(), true),
+        (rect("track-play").center(), false),
+        (rect("track-fav").center(), false),
+        (chip.center(), false),
+    ] {
+        s.app.toast = None;
+        let button = |pressed| Event::PointerButton { pos: from, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        s.step(vec![Event::PointerMoved(from)], Modifiers::NONE);
+        s.step(vec![button(true)], Modifiers::NONE);
+        for i in 1..6 {
+            s.step(vec![Event::PointerMoved(from + vec2(i as f32 * 6.0, 0.0))], Modifiers::NONE);
+        }
+        let said = s.app.toast.as_ref().is_some_and(|t| t.0.starts_with("Couldn't start the drag"));
+        assert_eq!(said, drags, "dragging from {from:?}");
+        s.step(vec![button(false)], Modifiers::NONE);
+        s.settle();
+    }
+    s.app.toast = None;
+
+    // Its menu for several.
+    s.app.select_all_tracks();
+    s.press(r.center(), PointerButton::Secondary, Modifiers::NONE);
+    s.shot("multi-menu");
+    tap(&mut s, Key::Escape);
+    s.app.track_sel.clear();
+    s.hover(pos2(r.right() - 10.0, r.center().y));
+    s.shot("wave-hover");
+
+    // Dropped into another program: paused, and listed as recently used.
+    let t = s.app.view[2..4].to_vec();
+    s.app.play_from_list(&t[0]);
+    s.app.dragged_out(&t);
+    assert!(!s.app.is_playing());
+    s.settle();
+    s.click_id(("nav", "recent"));
+    assert_eq!(s.app.view.iter().map(|t| &t.id).collect::<Vec<_>>(), [&t[0].id, &t[1].id]);
+    s.shot("recent");
+    // Clicking the song in the player bar goes to it.
+    s.click_id(("nav", "fav"));
+    s.app.play_from_list(&t[0]);
+    s.app.track_sel.clear();
+    s.click_id("now-playing");
+    assert_eq!((s.app.active.as_str(), sel(&s)), ("f1", vec![t[0].stem.clone()]));
+
+    // F2 renames, with the whole name ready to be typed over.
+    s.app.toggle_play(&t[0], false);
+    tap(&mut s, Key::F2);
+    s.step(vec![Event::Text("New Name".into())], Modifiers::NONE);
+    tap(&mut s, Key::Enter);
+    assert_eq!(sel(&s), ["New Name"]);
+    assert!(s.app.settings.recent[0].id.ends_with("New Name.wav"));
+    press(&mut s, Key::Z, Modifiers::COMMAND | Modifiers::CTRL, false);
+    assert_eq!(sel(&s), [t[0].stem.clone()]);
+
+    // A file that won't play is skipped, and says so.
+    let music = data_dir().join("Music");
+    let score = music.join("Score");
+    std::fs::write(score.join("Aaa Broken.wav"), b"not audio").unwrap();
+    std::fs::write(score.join("Ambient").join("Aab Broken.mp3"), b"").unwrap();
+    std::thread::sleep(Duration::from_millis(900));
+    s.settle();
+    assert_eq!(s.app.view.len(), 10);
+    s.app.set_sort("name");
+    s.settle();
+    s.app.play_all(false);
+    s.settle();
+    assert!(s.app.is_playing() && s.app.queue_index == Some(2), "went on to the first that plays");
+    s.shot("broken");
+    s.app.set_sort("default");
+    // Fixed since: it plays, and has its own waveform.
+    write_song(&score.join("Aaa Broken.wav"), 7, 40);
+    std::thread::sleep(Duration::from_millis(1200));
+    s.settle();
+    std::thread::sleep(Duration::from_millis(300));
+    s.settle();
+    let fixed = s.app.view.iter().find(|t| t.stem == "Aaa Broken").unwrap().clone();
+    assert!((s.app.waves.duration(&fixed.id).unwrap() - 7.0).abs() < 0.1);
+    assert!(s.app.play_track(&fixed, 0.0));
+
+    // Dropping folders adds them; files are copied into the open folder.
+    let extra = data_dir().join("Extra");
+    write_song(&extra.join("Bonus.wav"), 4, 50);
+    let flac = data_dir().join("x.flac");
+    std::fs::write(&flac, b"").unwrap();
+    s.app.drop_in(vec![flac.clone()]);
+    assert_eq!(s.app.toast.as_ref().unwrap().0, "Disc can't use .flac files");
+    s.app.drop_in(vec![extra.clone(), extra.join("Bonus.wav")]);
+    std::thread::sleep(Duration::from_millis(1200));
+    s.settle();
+    assert!(score.join("Bonus.wav").exists());
+    assert_eq!((s.app.view.len(), s.app.settings.folders.len()), (1, 4), "the new folder is open");
+
+    // A folder that moved: Disc says so, and hearts and tags come along.
+    s.click_id(("row", "f2"));
+    let intro = s.app.view.iter().find(|t| t.stem == "Podcast Intro v3").unwrap().id.clone();
+    s.app.toggle_favorite(&intro);
+    let moved = music.join("Clients");
+    if moved.exists() {
+        std::fs::remove_dir_all(&moved).unwrap();
+    }
+    if let Some(a) = &mut s.app.audio {
+        a.pause();
+    }
+    std::fs::create_dir_all(&moved).unwrap();
+    for t in s.app.view.clone() {
+        std::fs::copy(&t.path, moved.join(&t.file_name)).unwrap();
+    }
+    s.app.link_to("f2", &data_dir().join("Gone").to_string_lossy());
+    std::thread::sleep(Duration::from_millis(300));
+    s.settle();
+    s.shot("folder-missing");
+    assert!(s.app.missing.contains("f2") && s.app.import_target().is_none());
+    // The wrong folder first, by mistake.
+    s.app.link_to("f2", &score.join("Ambient").to_string_lossy());
+    std::thread::sleep(Duration::from_millis(300));
+    s.settle();
+    s.app.link_to("f2", &moved.to_string_lossy());
+    std::thread::sleep(Duration::from_millis(500));
+    s.settle();
+    let new = s.app.view.iter().find(|t| t.stem == "Podcast Intro v3").unwrap().id.clone();
+    assert!(new != intro && s.app.favorites.contains(&new) && !s.app.favorites.contains(&intro));
+    assert_eq!(s.app.settings.tags[&new], ["intro"]);
+}
+
+/// Every icon, small and large, for a close look.
+#[test]
+#[ignore = "draws pictures; needs DISC_LITE_DATA"]
+fn shots_icons() {
+    use crate::icons::*;
+    let mut s = Stage::new(&data_dir(), vec2(760.0, 480.0));
+    for ppp in [1.0, 1.25, 1.5] {
+        s.ppp = ppp;
+        let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(460.0, 150.0))), ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        s.size = vec2(460.0, 150.0);
+        let draw = |ui: &mut egui::Ui| {
+            let p = ui.painter().clone();
+            let col = Color32::from_gray(225);
+            let set: Vec<Box<dyn Fn(Pos2, f32)>> = vec![
+                Box::new(|c, z| music_note(&p, c, z, col)),
+                Box::new(|c, z| heart(&p, c, z, col, false)),
+                Box::new(|c, z| heart(&p, c, z, col, true)),
+                Box::new(|c, z| clock(&p, c, z, col)),
+                Box::new(|c, z| eye_off(&p, c, z, col)),
+                Box::new(|c, z| folder(&p, c, z, col)),
+                Box::new(|c, z| folder_plus(&p, c, z, col)),
+                Box::new(|c, z| warning(&p, c, z, col)),
+                Box::new(|c, z| search(&p, c, z, col)),
+                Box::new(|c, z| sliders(&p, c, z, col)),
+                Box::new(|c, z| palette(&p, c, z, col)),
+                Box::new(|c, z| sparkle(&p, c, z, col)),
+                Box::new(|c, z| shuffle(&p, c, z, col)),
+                Box::new(|c, z| repeat(&p, c, z, col)),
+                Box::new(|c, z| speaker(&p, c, z, col, 1.0)),
+                Box::new(|c, z| speaker(&p, c, z, col, 0.0)),
+                Box::new(|c, z| pin(&p, c, z, col, false)),
+                Box::new(|c, z| pin(&p, c, z, col, true)),
+                Box::new(|c, z| video(&p, c, z, col)),
+                Box::new(|c, z| restore(&p, c, z, col)),
+                Box::new(|c, z| pencil(&p, c, z, col)),
+                Box::new(|c, z| trash(&p, c, z, col)),
+                Box::new(|c, z| eyedropper(&p, c, z, col)),
+                Box::new(|c, z| chevron(&p, c, z, col, true)),
+            ];
+            for (i, f) in set.iter().enumerate() {
+                let (x, y) = ((i % 12) as f32 * 38.0 + 20.0, (i / 12) as f32 * 72.0);
+                f(pos2(x, y + 16.0), 16.0);
+                f(pos2(x, y + 46.0), 32.0);
+            }
+        };
+        let mut out = s.ctx.run_ui(input, |ui| draw(ui));
+        s.raster.update(&out.textures_delta);
+        out.textures_delta.clear();
+        s.last = Some(out);
+        s.shot(&format!("icons-{}", (ppp * 100.0) as u32));
+    }
+}

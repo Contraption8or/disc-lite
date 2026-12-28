@@ -30,7 +30,7 @@ pub struct Snapshot {
     pub all: Vec<TrackRef>,
     /// Exactly what the track list shows right now (search applied).
     pub view: Vec<TrackRef>,
-    /// "all" | "favorites" | "removed" | a tree node key
+    /// "all" | "favorites" | "recent" | "removed" | a tree node key
     pub active: String,
     pub active_name: String,
     pub search: String,
@@ -273,8 +273,9 @@ fn current_path(t: &TrackRef, renamed: &HashMap<String, PathBuf>) -> PathBuf {
 
 fn list_tracks(snap: &Snapshot, renamed: &HashMap<String, PathBuf>, params: &Value) -> Result<Value, String> {
     let (key, name, mut tracks) = resolve(snap, params["folder"].as_str())?;
-    if let Some(q) = params["search"].as_str().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
-        tracks.retain(|t| t.file_name.to_lowercase().contains(&q) || crate::tags::matches(&snap.tags, &t.id, &q));
+    if let Some(q) = params["search"].as_str().and_then(|s| crate::search::Query::parse(s, &snap.tags)) {
+        let names: HashMap<&str, &str> = snap.folders.iter().map(|f| (f.id.as_str(), f.name.as_str())).collect();
+        tracks.retain(|t| q.rank(t, names.get(t.folder_id.as_str()).unwrap_or(&""), &snap.tags).is_some());
     }
     let total = tracks.len();
     let offset = params["offset"].as_u64().unwrap_or(0) as usize;

@@ -73,3 +73,52 @@ pub fn format_duration(secs: f64) -> String {
         format!("{m}:{s:02}")
     }
 }
+
+/// A track's length: with tenths when it's under ten seconds, where they
+/// matter (sound effects).
+pub fn format_length(secs: f64) -> String {
+    let tenths = (secs * 10.0).round();
+    if tenths >= 1.0 && tenths < 100.0 {
+        format!("0:0{:.1}", tenths / 10.0)
+    } else {
+        format_duration(secs)
+    }
+}
+
+/// How long ago something was: "today", "yesterday", "5 days ago".
+pub fn format_ago(then: u64, now: u64) -> String {
+    let hours = now.saturating_sub(then) / 3600;
+    match hours / 24 {
+        0 if hours == 0 => "just now".into(),
+        0 if hours == 1 => "1 hour ago".into(),
+        0 => format!("{hours} hours ago"),
+        1 => "yesterday".into(),
+        d if d < 60 => format!("{d} days ago"),
+        d => format!("{} months ago", d / 30),
+    }
+}
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// "1 track", "5 tracks".
+pub fn tracks(n: usize) -> String {
+    if n == 1 { "1 track".into() } else { format!("{n} tracks") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lengths_and_ages() {
+        assert_eq!(format_length(3.24), "0:03.2");
+        assert_eq!(format_length(9.96), "0:10");
+        assert_eq!(format_length(0.04), "0:00");
+        assert_eq!(format_length(71.4), "1:11");
+        assert_eq!(format_ago(1000, 1100), "just now");
+        assert_eq!(format_ago(0, 3600 * 30), "yesterday");
+        assert_eq!(format_ago(0, 86400 * 5), "5 days ago");
+    }
+}

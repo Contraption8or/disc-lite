@@ -1,13 +1,13 @@
 //! The track list: toolbar (title, search, Import / Play / Shuffle) and one
-//! row per track with its waveform. Click a waveform to seek; drag it out of
-//! the window to drop the file into Premiere, Explorer, a DAW, ...
+//! row per track with its waveform. Click a waveform to seek; drag a row out
+//! of the window to drop the file into Premiere, Explorer, a DAW, ...
 
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Id, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::app::{DiscApp, PendingConfirm};
-use crate::model::{TrackRef, format_duration, format_size};
+use crate::model::{TrackRef, format_ago, format_duration, format_length, format_size, now_secs, tracks as n_tracks};
 use crate::waveform::Wave;
 use crate::widgets::{self, ButtonKind, Confirm};
 use crate::{icons, theme};
@@ -20,16 +20,17 @@ enum Action {
     Toggle(TrackRef),
     PlayFromStart(TrackRef),
     Seek(TrackRef, f64),
-    DragOut(TrackRef),
+    DragOut(Vec<TrackRef>),
     Favorite(String),
+    FavoriteAll(Vec<TrackRef>, bool),
     StartRename(TrackRef),
-    CopyPath(TrackRef),
+    CopyPaths(Vec<TrackRef>),
     Reveal(TrackRef),
-    RemoveFromDisc(TrackRef),
-    Restore(String),
+    RemoveFromDisc(Vec<TrackRef>),
+    ForgetUsed(Vec<TrackRef>),
+    Restore(Vec<TrackRef>),
     AskDelete(TrackRef),
-    EditTags(TrackRef),
-    EditSelectedTags,
+    EditTags(Vec<TrackRef>),
     Select { id: String, ctrl: bool, shift: bool },
     SelectNone,
     SearchTag(String),
@@ -40,9 +41,15 @@ fn view_title(app: &DiscApp) -> String {
     if !app.search.trim().is_empty() {
         return "Search".into();
     }
+    list_name(app)
+}
+
+/// The list that's open on the left.
+fn list_name(app: &DiscApp) -> String {
     match app.active.as_str() {
-        "all" => "All Music".into(),
+        "all" => "All music".into(),
         "favorites" => "Favorites".into(),
+        "recent" => "Recently used".into(),
         "removed" => "Removed from Disc".into(),
         k => app.model.nodes.get(k).map(|n| n.name.clone()).unwrap_or_else(|| "Folder".into()),
     }
@@ -61,18 +68,52 @@ pub fn show(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &e
         ui.spacing_mut().item_spacing.y = 0.0;
         toolbar(app, ui);
         rule(ui, theme::BORDER());
+        // A search started in a folder can stay in it.
+        if !app.search.trim().is_empty() && !matches!(app.active.as_str(), "all" | "removed") {
+            search_scope(app, ui);
+            rule(ui, theme::GUIDE());
+        }
         if !app.view.is_empty() {
             column_titles(ui);
             rule(ui, theme::GUIDE());
         } else if app.settings.dots {
             let r = ui.available_rect_before_wrap();
-            let message = Rect::from_center_size(r.center(), vec2(370.0, 170.0));
+            let message = Rect::from_center_size(r.center(), vec2(380.0, 230.0));
             let dots = dot_grid(ui.painter(), r, r.top(), &[message]);
             ui.painter().add(dots);
         }
         list(app, ui, ctx, frame);
         drop_overlay(app, ui, ctx);
     });
+}
+
+/// "All music | Trailers": where the search looks.
+fn search_scope(app: &mut DiscApp, ui: &mut egui::Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    let mut x = r.left() + PAD;
+    let here = list_name(app);
+    let mut picked = None;
+    for (id, label, is_here) in [("scope-all", "All music", false), ("scope-here", here.as_str(), true)] {
+        let on = app.search_here == is_here;
+        let col = if on { theme::TEXT() } else { theme::TEXT3() };
+        let g = widgets::elided(ui.painter(), label, theme::font(12.0), col, 160.0);
+        let seg = Rect::from_min_size(pos2(x, r.center().y - 11.0), vec2(g.size().x + 16.0, 22.0));
+        let resp = ui.interact(seg, Id::new(id), Sense::click());
+        widgets::hand(&resp, !on);
+        let p = ui.painter();
+        if on || resp.hovered() {
+            p.rect_filled(seg, theme::RADIUS, if on { theme::ACTIVE() } else { theme::FIELD() });
+        }
+        widgets::draw_left(p, seg.left() + 8.0, seg.center().y, g);
+        if resp.clicked() && !on {
+            picked = Some(is_here);
+        }
+        x = seg.right() + 4.0;
+    }
+    if let Some(here) = picked {
+        app.search_here = here;
+        app.search_changed();
+    }
 }
 
 /// A hairline across the panel.
@@ -146,8 +187,7 @@ fn toolbar(app: &mut DiscApp, ui: &mut egui::Ui) {
     let title = view_title(app);
     let playable = app.view.iter().filter(|t| !t.is_video).count();
     let summary = {
-        let n = app.view.len();
-        let s = if n == 1 { "1 track".to_string() } else { format!("{n} tracks") };
+        let s = n_tracks(app.view.len());
         if app.search.trim().is_empty() { s } else { format!("{s} match \"{}\"", app.search.trim()) }
     };
 
@@ -156,7 +196,6 @@ fn toolbar(app: &mut DiscApp, ui: &mut egui::Ui) {
         egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
     right.spacing_mut().item_spacing = vec2(6.0, 0.0);
-    let can_import = app.active_dir().is_some();
     if widgets::button(&mut right, "Play", ButtonKind::Primary, playable > 0, Some(&|p, c, col| icons::play(p, c, 10.0, col)))
         .on_hover_text(if app.settings.shuffle { "Play this list, shuffled (Shuffle is on)" } else { "Play this list in order" })
         .clicked()
@@ -166,26 +205,33 @@ fn toolbar(app: &mut DiscApp, ui: &mut egui::Ui) {
     }
     if app.active == "removed" {
         // No importing into "Removed"; offer to bring everything back instead.
-        if widgets::button(&mut right, "Restore all", ButtonKind::Secondary, true, Some(&|p, c, col| icons::restore(p, c, 14.0, col)))
-            .on_hover_text("Put every removed track back in Disc (Ctrl+Z to undo)")
+        let searching = !app.search.trim().is_empty();
+        let label = if searching { format!("Restore {}", app.view.len()) } else { "Restore all".to_string() };
+        if widgets::button(&mut right, &label, ButtonKind::Secondary, !app.view.is_empty(), Some(&|p, c, col| icons::restore(p, c, 14.0, col)))
+            .on_hover_text(if searching { "Put these tracks back in Disc (Ctrl+Z to undo)" } else { "Put every removed track back in Disc (Ctrl+Z to undo)" })
             .clicked()
         {
-            let ids = app.removed_tracks.iter().map(|t| t.id.clone()).collect();
+            let ids = app.view.iter().map(|t| t.id.clone()).collect();
             app.restore_tracks(ids);
         }
-    } else {
-        let import = widgets::button(&mut right, "Import", ButtonKind::Secondary, can_import, None);
-        let import = if can_import { import.on_hover_text("Copy audio files into this folder") } else { import.on_hover_text("Pick a folder on the left to import into it") };
-        if import.clicked() {
+    } else if let Some((_, name)) = app.import_target() {
+        // Only when it's clear which folder that is.
+        if widgets::button(&mut right, "Import", ButtonKind::Secondary, true, None)
+            .on_hover_text(format!("Copy audio files into {name}"))
+            .clicked()
+        {
             app.pick_and_import();
         }
     }
-    sort_menu(app, &mut right);
+    // Recently used is always newest first.
+    if app.active != "recent" || !(app.search.trim().is_empty() || app.search_here) {
+        sort_menu(app, &mut right);
+    }
     // With several songs selected, tagging them is one click away.
     let n_sel = app.track_sel.len();
     if n_sel > 1
-        && widgets::button(&mut right, &format!("Tag {n_sel} Songs"), ButtonKind::Secondary, true, None)
-            .on_hover_text("Add or remove tags on all the selected songs (Esc clears the selection)")
+        && widgets::button(&mut right, &format!("Tag {n_sel} tracks"), ButtonKind::Secondary, true, None)
+            .on_hover_text("Add or remove tags on all the selected tracks (Esc clears the selection)")
             .clicked()
     {
         let sel = app.selected_tracks();
@@ -196,7 +242,17 @@ fn toolbar(app: &mut DiscApp, ui: &mut egui::Ui) {
     let search_w = 260.0f32.min((right.available_width() - 160.0).max(120.0));
     let (srect, _) = right.allocate_exact_size(vec2(search_w, 28.0), Sense::hover());
     let resp = widgets::text_field(&mut right, srect, Id::new("search"), &mut app.search, "Search music and tags", 16.0);
-    icons::search(right.painter(), pos2(srect.left() + 15.0, srect.center().y), 14.0, theme::TEXT3());
+    let resp = if resp.has_focus() { resp } else { resp.on_hover_text("Finds tracks by name, tag or folder.  #tag finds just that tag.") };
+    icons::search(right.painter(), pos2(srect.left() + 15.0, srect.center().y), 16.0, theme::TEXT3());
+    if !app.search.is_empty() {
+        let xr = Rect::from_center_size(pos2(srect.right() - 14.0, srect.center().y), vec2(22.0, 22.0));
+        if widgets::icon_button(&mut right, xr, Id::new("search-clear"), true, |p, c, col| icons::cross(p, c, 7.0, col))
+            .on_hover_text("Clear the search (Esc)")
+            .clicked()
+        {
+            app.clear_search();
+        }
+    }
     if app.search.is_empty() && !resp.has_focus() && srect.width() > 200.0 {
         widgets::key_badge(right.painter(), pos2(srect.right() - 6.0, srect.center().y), "Ctrl+F");
     }
@@ -205,13 +261,19 @@ fn toolbar(app: &mut DiscApp, ui: &mut egui::Ui) {
         resp.request_focus();
     }
     if resp.changed() {
-        app.mark_view_dirty();
+        app.search_changed();
     }
-    // TextEdit drops focus on Escape itself, so check lost_focus too.
-    if (resp.has_focus() || resp.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        app.search.clear();
-        app.mark_view_dirty();
-        resp.surrender_focus();
+    // TextEdit drops focus on Escape and Enter itself, so check lost_focus too.
+    if resp.has_focus() || resp.lost_focus() {
+        let (esc, go) = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::ArrowDown)));
+        if esc {
+            app.clear_search();
+            resp.surrender_focus();
+        } else if go {
+            // On to the results.
+            resp.surrender_focus();
+            app.select_first();
+        }
     }
 
     // Left side: the title and the count, in whatever room is left.
@@ -241,7 +303,25 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
     };
 
     let dots = app.settings.dots;
-    egui::ScrollArea::vertical().id_salt("tracks").auto_shrink([false, false]).show_rows(ui, ROW_H, n, |ui, range| {
+    let mut area = egui::ScrollArea::vertical().id_salt("tracks").auto_shrink([false, false]);
+    if std::mem::take(&mut app.scroll_top) {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    if let Some(i) = app.reveal.take().and_then(|id| app.view.iter().position(|t| t.id == id)) {
+        // Just far enough to see the whole row.
+        let (top, h) = (i as f32 * ROW_H, ui.available_height());
+        let now = app.track_scroll.0;
+        if top < now {
+            area = area.vertical_scroll_offset(top);
+        } else if top + ROW_H > now + h {
+            area = area.vertical_scroll_offset(top + ROW_H - h);
+        }
+    }
+    let sidebar_focused = app.sb.focused;
+    let now = now_secs();
+    let used_at: std::collections::HashMap<String, u64> =
+        if app.active == "recent" { app.settings.recent.iter().map(|u| (u.id.clone(), u.at)).collect() } else { Default::default() };
+    let out = area.show_rows(ui, ROW_H, n, |ui, range| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let w = ui.available_width();
         // The dots go behind the rows, but are placed last, once it's known
@@ -252,7 +332,7 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
         let rows: Vec<TrackRef> = app.view[range].to_vec();
         for t in rows {
             let (rect, _) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::hover());
-            let row_resp = ui.interact(rect, Id::new(("track", &t.id)), Sense::click());
+            let row_resp = ui.interact(rect, Id::new(("track", &t.id)), Sense::click_and_drag());
             let is_current = current_id.as_deref() == Some(t.id.as_str());
             let missing = app.is_missing(&t);
             // The row counts as hovered even when the pointer is over one of
@@ -265,15 +345,15 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
             {
                 let p = ui.painter();
                 // Like a table: full-width rows with a hairline between.
-                if is_current {
-                    p.rect_filled(inner, 0.0, theme::ACTIVE());
-                    p.rect_filled(Rect::from_min_size(inner.min, vec2(2.0, inner.height())), 0.0, theme::ACCENT());
+                // A fill means selected; the accent means playing. The
+                // fill is fainter while the keyboard is on the folders.
+                if selected {
+                    p.rect_filled(inner, 0.0, if sidebar_focused { theme::HOVER() } else { theme::ACTIVE() });
                 } else if hovered {
                     p.rect_filled(inner, 0.0, theme::FIELD());
                 }
-                // On top of that, so a selected current track reads as both.
-                if selected {
-                    p.rect_filled(inner, 0.0, theme::ACCENT().gamma_multiply(0.13));
+                if is_current {
+                    p.rect_filled(Rect::from_min_size(inner.min, vec2(3.0, inner.height())), 0.0, theme::ACCENT());
                 }
                 p.rect_filled(Rect::from_min_size(pos2(inner.left(), inner.bottom() - 1.0), vec2(inner.width(), 1.0)), 0.0, theme::GUIDE());
             }
@@ -322,6 +402,7 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
             if renaming {
                 let er = Rect::from_min_size(pos2(info_left - 4.0, inner.top() + 2.0), vec2(info_w, 22.0));
                 let (_, text) = app.renaming.as_mut().unwrap();
+                let len = text.chars().count();
                 let r = ui.put(
                     er,
                     egui::TextEdit::singleline(text).id(Id::new("track-rename")).font(theme::font(12.5)).margin(egui::Margin::symmetric(4, 2)),
@@ -329,6 +410,12 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
                 if !app.renaming_focus_requested {
                     app.renaming_focus_requested = true;
                     r.request_focus();
+                    // With the whole name selected, ready to type over.
+                    if let Some(mut state) = egui::TextEdit::load_state(ctx, r.id) {
+                        use egui::text::{CCursor, CCursorRange};
+                        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(len))));
+                        state.store(ctx, r.id);
+                    }
                 }
                 let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
                 if esc {
@@ -347,10 +434,18 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
                 keep_clear.push(Rect::from_min_size(pos2(info_left, inner.center().y - 1.0 - g.size().y), g.size()));
                 p.galley(pos2(info_left, inner.center().y - 1.0 - g.size().y), g, col);
             }
+            let broken = !missing && (app.unplayable.contains(&t.id) || app.waves.failed(&t.id));
+            let mut chips_end = info_left;
             {
                 let mut meta: Vec<String> = Vec::new();
                 if missing {
                     meta.push("Folder not found".into());
+                }
+                if broken {
+                    meta.push("Can't read this file".into());
+                }
+                if let Some(at) = used_at.get(&t.id) {
+                    meta.push(format!("Used {}", format_ago(*at, now)));
                 }
                 if let Some(loc) = location(app, &t) {
                     meta.push(loc);
@@ -369,9 +464,10 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
                         actions.push(Action::TagMenu(p));
                     }
                     x = ev.end_x + 6.0;
+                    chips_end = ev.end_x;
                 }
                 let p = ui.painter();
-                let col = if missing { theme::DANGER() } else { theme::TEXT3() };
+                let col = if missing || broken { theme::DANGER() } else { theme::TEXT3() };
                 let g = widgets::elided(p, &meta.join("  ·  "), theme::font(11.5), col, (info_left + info_w - x).max(0.0));
                 keep_clear.push(Rect::from_min_max(pos2(info_left, inner.center().y + 2.0), pos2(x + g.size().x, inner.bottom())));
                 p.galley(pos2(x, inner.center().y + 2.0), g, col);
@@ -381,17 +477,20 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
                 let r = ui.painter().text(
                     pos2(dur_right, inner.center().y),
                     Align2::RIGHT_CENTER,
-                    format_duration(if is_current { (d * progress as f64).max(0.0) } else { d }),
+                    format_length(d),
                     theme::font(12.0),
-                    if is_current { theme::TEXT() } else { theme::TEXT3() },
+                    if is_current { theme::TEXT2() } else { theme::TEXT3() },
                 );
                 keep_clear.push(r);
             }
 
             // Waveform: click to seek, drag out to export.
+            let mut wave_resp = None;
             if wave.width() > 20.0 {
                 let wresp = ui.interact(wave, Id::new(("track-wave", &t.id)), Sense::click_and_drag());
-                crate::widgets::hand(&wresp, can_play || t.is_video);
+                if wresp.hovered() && !missing {
+                    ctx.set_cursor_icon(if can_play { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Grab });
+                }
                 let hover_x = wresp.hover_pos().map(|p| p.x);
                 let p = ui.painter();
                 let played_x = if is_current { wave.left() + wave.width() * progress } else { wave.left() };
@@ -412,15 +511,28 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
                 }
                 if let Some(x) = hover_x.filter(|_| can_play) {
                     p.line_segment([pos2(x, wave.top() - 2.0), pos2(x, wave.bottom() + 2.0)], Stroke::new(1.0, theme::TEXT()));
+                    // The time a click would jump to.
+                    if let Some(d) = app.waves.duration(&t.id) {
+                        let at = d * ((x - wave.left()) / wave.width()) as f64;
+                        let text = match if d < 10.0 { format_length(at) } else { format_duration(at) } {
+                            s if s.is_empty() => "0:00".to_string(),
+                            s => s,
+                        };
+                        let g = p.layout_no_wrap(text, theme::font(10.5), theme::TEXT());
+                        let size = g.size() + vec2(8.0, 2.0);
+                        let left = if x + 5.0 + size.x > wave.right() { x - 5.0 - size.x } else { x + 5.0 };
+                        let b = Rect::from_min_size(pos2(left, wave.top() - 2.0), size);
+                        p.rect_filled(b, 3.0, theme::POPUP());
+                        p.rect_stroke(b, 3.0, Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
+                        p.galley(b.min + vec2(4.0, 1.0), g, theme::TEXT());
+                    }
                 }
-                if wresp.drag_started() {
-                    actions.push(Action::DragOut(t.clone()));
-                } else if wresp.clicked() && can_play {
+                if wresp.clicked() && can_play {
                     if let Some(x) = wresp.interact_pointer_pos().map(|p| p.x) {
                         actions.push(Action::Seek(t.clone(), ((x - wave.left()) / wave.width()).clamp(0.0, 1.0) as f64));
                     }
                 }
-                let _ = wresp;
+                wave_resp = Some(wresp);
             }
 
             // In the Removed view the heart becomes a Restore button.
@@ -433,21 +545,37 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
                 }
                 icons::restore(ui.painter(), heart_c, 14.0, if rresp.hovered() { theme::TEXT() } else { theme::TEXT2() });
                 if rresp.on_hover_text("Restore to Disc").clicked() {
-                    actions.push(Action::Restore(t.id.clone()));
+                    actions.push(Action::Restore(vec![t.clone()]));
                 }
             } else {
-            // Favorite.
-            let fav = app.favorites.contains(&t.id);
-            let hrect = Rect::from_center_size(heart_c, vec2(24.0, 24.0));
-            let hresp = ui.interact(hrect, Id::new(("track-fav", &t.id)), Sense::click());
-            crate::widgets::hand(&hresp, true);
-            if fav || hovered || hresp.hovered() {
-                let col = if fav { theme::ACCENT() } else if hresp.hovered() { theme::TEXT2() } else { theme::TEXT3() };
-                icons::heart(ui.painter(), heart_c, 13.0, col, fav);
+                // Favorite.
+                let fav = app.favorites.contains(&t.id);
+                let hrect = Rect::from_center_size(heart_c, vec2(24.0, 24.0));
+                let hresp = ui.interact(hrect, Id::new(("track-fav", &t.id)), Sense::click());
+                crate::widgets::hand(&hresp, true);
+                if fav || hovered || hresp.hovered() {
+                    let col = if fav { theme::ACCENT() } else if hresp.hovered() { theme::TEXT2() } else { theme::TEXT3() };
+                    icons::heart(ui.painter(), heart_c, 16.0, col, fav);
+                }
+                if hresp.on_hover_text(if fav { "Remove from Favorites" } else { "Add to Favorites" }).clicked() {
+                    actions.push(Action::Favorite(t.id.clone()));
+                }
             }
-            if hresp.on_hover_text(if fav { "Remove from Favorites" } else { "Add to Favorites" }).clicked() {
-                actions.push(Action::Favorite(t.id.clone()));
-            }
+
+            // Drag the row out, from anywhere but its buttons and tags. A
+            // selected row brings the rest of the selection along.
+            if [Some(&row_resp), wave_resp.as_ref()].into_iter().flatten().any(|r| r.drag_started_by(egui::PointerButton::Primary)) && !missing && !renaming {
+                let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
+                let chips = Rect::from_min_max(pos2(info_left, inner.center().y), pos2(chips_end, inner.bottom()));
+                let heart = Rect::from_center_size(heart_c, vec2(24.0, 24.0));
+                if ![prect, chips, heart].iter().any(|r| r.contains(from)) {
+                    if selected {
+                        let all = app.selected_tracks();
+                        actions.push(Action::DragOut(all.into_iter().filter(|t| !app.is_missing(t)).collect()));
+                    } else {
+                        actions.push(Action::DragOut(vec![t.clone()]));
+                    }
+                }
             }
 
             if row_resp.double_clicked() && can_play {
@@ -460,117 +588,78 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
             }
             // Right-clicking a song outside the selection selects just it,
             // like Explorer; right-clicking inside acts on all of them.
-            if row_resp.secondary_clicked() && !selected {
+            let menu_on = |r: &egui::Response| r.secondary_clicked();
+            if (menu_on(&row_resp) || wave_resp.as_ref().is_some_and(menu_on)) && !selected {
                 actions.push(Action::Select { id: t.id.clone(), ctrl: false, shift: false });
             }
-            let multi = selected && app.track_sel.len() > 1;
-            let sel_count = app.track_sel.len();
-            let tc = t.clone();
-            let removed_view = app.active == "removed";
-            crate::widgets::context_menu(&row_resp, |ui| {
-                ui.set_min_width(180.0);
-                if multi {
-                    if ui.button(format!("Edit Tags for {sel_count} Songs…")).clicked() {
-                        actions.push(Action::EditSelectedTags);
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Select None").clicked() {
-                        actions.push(Action::SelectNone);
-                        ui.close();
-                    }
-                    return;
-                }
-                if ui.button("Rename").clicked() {
-                    actions.push(Action::StartRename(tc.clone()));
-                    ui.close();
-                }
-                if ui.button("Edit Tags…").clicked() {
-                    actions.push(Action::EditTags(tc.clone()));
-                    ui.close();
-                }
-                if ui.button("Copy File Path").clicked() {
-                    actions.push(Action::CopyPath(tc.clone()));
-                    ui.close();
-                }
-                if ui.button("Reveal in Explorer").clicked() {
-                    actions.push(Action::Reveal(tc.clone()));
-                    ui.close();
-                }
-                ui.separator();
-                if removed_view {
-                    if ui.button("Restore to Disc").clicked() {
-                        actions.push(Action::Restore(tc.id.clone()));
-                        ui.close();
-                    }
-                } else if ui.button("Remove from Disc").on_hover_text("Hide it from Disc. The file stays on disk. Ctrl+Z to undo.").clicked() {
-                    actions.push(Action::RemoveFromDisc(tc.clone()));
-                    ui.close();
-                }
-                if ui.button(egui::RichText::new("Delete Song…").color(theme::DANGER())).clicked() {
-                    actions.push(Action::AskDelete(tc.clone()));
-                    ui.close();
-                }
-            });
+            // The waveform covers part of the row, so it needs the menu too.
+            for resp in [Some(&row_resp), wave_resp.as_ref()].into_iter().flatten() {
+                crate::widgets::context_menu(resp, |ui| track_menu(app, ui, &t, &mut actions));
+            }
         }
         if dots {
             let shape = dot_grid(ui.painter(), ui.clip_rect(), origin, &keep_clear);
             ui.painter().set(behind, shape);
         }
     });
+    app.track_scroll = (out.state.offset().y, out.inner_rect.height());
 
     for a in actions {
         match a {
             Action::Toggle(t) => {
                 // Clicking play in a list starts a queue from that point.
-                start_queue_at(app, &t);
+                app.start_queue_at(&t);
                 app.toggle_play(&t, false);
+                select_played(app, &t);
             }
             Action::PlayFromStart(t) => {
-                start_queue_at(app, &t);
-                app.play_track(&t, 0.0);
+                app.play_from_list(&t);
+                select_played(app, &t);
             }
             Action::Seek(t, f) => {
                 if app.current.as_ref().is_none_or(|c| c.id != t.id) {
-                    start_queue_at(app, &t);
+                    app.start_queue_at(&t);
                 }
                 app.seek_to(&t, f);
+                select_played(app, &t);
             }
-            Action::DragOut(t) => {
-                if let Err(e) = crate::dragout::start_file_drag(frame, &t.path) {
-                    app.show_toast(format!("Couldn't start the drag: {e}"));
+            Action::DragOut(tracks) => {
+                if tracks.is_empty() {
+                    continue;
+                }
+                match crate::dragout::start_file_drag(frame, tracks.iter().map(|t| t.path.clone()).collect()) {
+                    Ok(true) => app.dragged_out(&tracks),
+                    Ok(false) => {}
+                    Err(e) => app.show_toast(format!("Couldn't start the drag: {e}")),
                 }
                 // Windows ran its own drag loop; egui never saw the release.
                 app.inject_release = true;
                 app.ignore_drops_until = Instant::now() + Duration::from_millis(1500);
             }
             Action::Favorite(id) => app.toggle_favorite(&id),
-            Action::StartRename(t) => {
-                app.renaming = Some((t.id.clone(), t.stem.clone()));
-                app.renaming_focus_requested = false;
-            }
-            Action::CopyPath(t) => {
-                ctx.copy_text(t.path.to_string_lossy().into_owned());
-                app.show_toast("Copied file path");
+            Action::FavoriteAll(t, on) => app.favorite_all(&ids(&t), on),
+            Action::StartRename(t) => app.start_rename(&t),
+            Action::CopyPaths(t) => {
+                let lines: Vec<String> = t.iter().map(|t| t.path.to_string_lossy().into_owned()).collect();
+                ctx.copy_text(lines.join("\r\n"));
+                app.show_toast(if t.len() == 1 { "Copied file path".to_string() } else { format!("Copied {} file paths", t.len()) });
             }
             Action::Reveal(t) => crate::library::reveal_in_explorer(&t.path),
-            Action::EditTags(t) => app.edit_tags(vec![t]),
-            Action::EditSelectedTags => {
-                let sel = app.selected_tracks();
-                app.edit_tags(sel);
-            }
+            Action::EditTags(t) => app.edit_tags(t),
             Action::Select { id, ctrl, shift } => app.select_track(&id, ctrl, shift),
             Action::SelectNone => app.track_sel.clear(),
             Action::SearchTag(tag) => app.search_tag(&tag),
             Action::TagMenu(p) => p.apply(app),
-            Action::RemoveFromDisc(t) => app.remove_track_from_disc(&t),
-            Action::Restore(id) => app.restore_tracks(vec![id]),
+            Action::RemoveFromDisc(t) => app.remove_tracks_from_disc(&t),
+            Action::ForgetUsed(t) => app.forget_used(&ids(&t)),
+            Action::Restore(t) => app.restore_tracks(ids(&t)),
             Action::AskDelete(t) => {
                 app.confirm = Some((
                     Confirm {
                         title: format!("Delete \"{}\"?", t.stem),
                         message: "The file will be moved to the Recycle Bin.".into(),
                         confirm_label: "Delete".into(),
+                        danger: true,
                     },
                     PendingConfirm::DeleteTrack(t),
                 ));
@@ -579,32 +668,67 @@ fn list(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, frame: &efram
     }
 }
 
-/// Makes the visible list the queue, positioned at `t` (keeps the current
-/// queue if `t` is already in it and it was built from this same list).
-fn start_queue_at(app: &mut DiscApp, t: &TrackRef) {
-    let ids: Vec<String> = app.view.iter().filter(|x| !x.is_video).map(|x| x.id.clone()).collect();
-    let same_list = app.queue.len() == ids.len() && {
-        let mut a = app.queue.clone();
-        let mut b = ids.clone();
-        a.sort();
-        b.sort();
-        a == b
-    };
-    if same_list {
-        if let Some(i) = app.queue.iter().position(|id| *id == t.id) {
-            app.queue_index = Some(i);
-            return;
-        }
+fn ids(tracks: &[TrackRef]) -> Vec<String> {
+    tracks.iter().map(|t| t.id.clone()).collect()
+}
+
+/// Playing a row with the mouse selects it, so the arrow keys go on from
+/// there. A selection it's already part of stays.
+fn select_played(app: &mut DiscApp, t: &TrackRef) {
+    if !app.track_sel.contains(&t.id) {
+        app.select_track(&t.id, false, false);
     }
-    if app.settings.shuffle {
-        let rest: Vec<String> = ids.into_iter().filter(|id| *id != t.id).collect();
-        let mut q = vec![t.id.clone()];
-        q.extend(app.shuffled_ids(&rest));
-        app.queue = q;
-        app.queue_index = Some(0);
+    app.track_lead = Some(t.id.clone());
+}
+
+/// The right-click menu: for this track, or for the whole selection if it's
+/// part of one.
+fn track_menu(app: &DiscApp, ui: &mut egui::Ui, t: &TrackRef, actions: &mut Vec<Action>) {
+    ui.set_min_width(190.0);
+    let mut item = |ui: &mut egui::Ui, label: egui::RichText, tip: &str, make: &dyn Fn() -> Action| {
+        let r = ui.button(label);
+        let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
+        if r.clicked() {
+            actions.push(make());
+            ui.close();
+        }
+    };
+    let these = if app.track_sel.contains(&t.id) && app.track_sel.len() > 1 { app.selected_tracks() } else { vec![t.clone()] };
+    let multi = these.len() > 1;
+    let removed_view = app.active == "removed";
+    if multi {
+        ui.horizontal(|ui| {
+            ui.add_space(9.0);
+            ui.label(egui::RichText::new(format!("{} selected", n_tracks(these.len()))).font(theme::font(11.5)).color(theme::TEXT3()));
+        });
+        ui.separator();
     } else {
-        app.queue_index = ids.iter().position(|id| *id == t.id);
-        app.queue = ids;
+        item(ui, "Rename".into(), "F2", &|| Action::StartRename(t.clone()));
+    }
+    if !removed_view {
+        let all_faved = these.iter().all(|t| app.favorites.contains(&t.id));
+        let label = if all_faved { "Remove from Favorites" } else { "Add to Favorites" };
+        item(ui, label.into(), "", &|| Action::FavoriteAll(these.clone(), !all_faved));
+    }
+    item(ui, "Edit tags…".into(), "", &|| Action::EditTags(these.clone()));
+    item(ui, if multi { "Copy file paths" } else { "Copy file path" }.into(), "", &|| Action::CopyPaths(these.clone()));
+    if !multi {
+        item(ui, "Reveal in Explorer".into(), "", &|| Action::Reveal(t.clone()));
+    }
+    ui.separator();
+    if app.active == "recent" {
+        item(ui, "Remove from Recently used".into(), "", &|| Action::ForgetUsed(these.clone()));
+    }
+    if removed_view {
+        item(ui, "Restore to Disc".into(), "", &|| Action::Restore(these.clone()));
+    } else {
+        let tip = "Takes it off Disc's list (Delete). The file stays on disk, and Ctrl+Z brings it back.";
+        item(ui, "Remove from Disc".into(), tip, &|| Action::RemoveFromDisc(these.clone()));
+    }
+    if multi {
+        item(ui, "Select none".into(), "Esc", &|| Action::SelectNone);
+    } else {
+        item(ui, egui::RichText::new("Delete file…").color(theme::DANGER()), "", &|| Action::AskDelete(t.clone()));
     }
 }
 
@@ -613,7 +737,7 @@ fn start_queue_at(app: &mut DiscApp, t: &TrackRef) {
 fn location(app: &DiscApp, t: &TrackRef) -> Option<String> {
     let folder_name = app.settings.folders.iter().find(|f| f.id == t.folder_id).map(|f| f.name.as_str()).unwrap_or("");
     let full = if t.rel_dir.is_empty() { folder_name.to_string() } else { format!("{folder_name} / {}", t.rel_dir.replace('/', " / ")) };
-    if !app.search.trim().is_empty() || matches!(app.active.as_str(), "all" | "favorites" | "removed") {
+    if (!app.search.trim().is_empty() && !app.search_here) || DiscApp::is_builtin_list(&app.active) {
         return Some(full);
     }
     let (fid, rel) = crate::tree::parse_selection(&app.active);
@@ -690,12 +814,35 @@ fn empty(app: &mut DiscApp, ui: &mut egui::Ui) {
             |p, c, col| icons::folder(p, c, 26.0, col),
             "Add your music",
             "Point Disc at the folders where your music lives. It reads them in place — nothing is copied or moved.",
-            Some("Add Folder"),
+            Some("Add folder"),
         ) {
             app.add_folders();
         }
     } else if !app.search.trim().is_empty() {
-        widgets::empty_state(ui, |p, c, col| icons::search(p, c, 26.0, col), "No matches", "Nothing in your library matches that search.", None);
+        let removed = app.active == "removed";
+        let narrowed = app.search_here && app.active != "all";
+        let text = if removed {
+            "None of the tracks you removed match that search.".to_string()
+        } else if narrowed {
+            format!("Nothing in {} matches that search.", list_name(app))
+        } else {
+            "Nothing in your library matches that search.".to_string()
+        };
+        let action = if narrowed && !removed { Some("Search all music") } else { None };
+        if widgets::empty_state(ui, |p, c, col| icons::search(p, c, 26.0, col), "No matches", &text, action) {
+            app.search_here = false;
+            app.search_changed();
+        }
+    } else if let Some(f) = app.settings.folders.iter().find(|f| f.id == crate::tree::parse_selection(&app.active).0 && app.missing.contains(&f.id)).cloned() {
+        if widgets::empty_state(
+            ui,
+            |p, c, col| icons::warning(p, c, 26.0, col),
+            "Folder not found",
+            &format!("{}\nPlug its drive in, or show Disc where it was moved to.", f.folder_path),
+            Some("Locate folder…"),
+        ) {
+            app.relink_folder(&f.id);
+        }
     } else if app.active == "favorites" {
         widgets::empty_state(
             ui,
@@ -705,13 +852,15 @@ fn empty(app: &mut DiscApp, ui: &mut egui::Ui) {
             None,
         );
     } else if app.active == "all" {
-        widgets::empty_state(ui, |p, c, col| icons::music_note(p, c, 26.0, col), "No tracks found", "Your folders don't have any mp3, wav, ogg, or mov files yet.", None);
+        widgets::empty_state(ui, |p, c, col| icons::music_note(p, c, 26.0, col), "No tracks found", "Your folders don't have any mp3, wav, aiff, m4a, ogg or mov files yet.", None);
+    } else if app.active == "recent" {
+        widgets::empty_state(ui, |p, c, col| icons::clock(p, c, 26.0, col), "Nothing used yet", "Tracks you drag into Premiere or another app show up here.", None);
     } else if widgets::empty_state(
         ui,
         |p, c, col| icons::music_note(p, c, 26.0, col),
         "Nothing here yet",
         "Drop audio files onto this window to add them to this folder.",
-        Some("Import Files"),
+        Some("Import files"),
     ) {
         app.pick_and_import();
     }
@@ -726,16 +875,33 @@ fn drop_overlay(app: &DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("drop-overlay")));
     p.rect_filled(r, theme::PANEL_RADIUS as f32, theme::POPUP().gamma_multiply(0.92));
     p.rect_stroke(r, theme::PANEL_RADIUS as f32, Stroke::new(2.0, theme::ACCENT()), StrokeKind::Inside);
-    let text = match app.active_dir() {
-        Some((_, name)) => format!("Drop to add to {name}"),
-        None => "Pick a folder on the left first".into(),
-    };
-    p.text(r.center(), Align2::CENTER_CENTER, text, theme::font_semibold(14.0), theme::TEXT());
+    // What dropping would do: folders are added, files are copied.
+    let paths: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.hovered_files.iter().filter_map(|f| f.path.clone()).collect());
+    let dirs = paths.iter().filter(|p| p.is_dir()).count();
+    let files = paths.iter().filter(|p| crate::library::is_importable(p)).count();
+    let mut lines: Vec<String> = Vec::new();
+    if dirs > 0 {
+        lines.push(if dirs == 1 { "Add folder to Disc".into() } else { format!("Add {dirs} folders to Disc") });
+    }
+    if files > 0 || dirs == 0 {
+        lines.push(match app.import_target() {
+            _ if files == 0 && !paths.is_empty() => "Disc can't use these files".into(),
+            Some((_, name)) if files <= 1 => format!("Copy file to {name}"),
+            Some((_, name)) => format!("Copy {files} files to {name}"),
+            None if !app.search.trim().is_empty() => "Clear the search first to copy files into a folder".into(),
+            None => "Open a folder on the left first to copy files into it".into(),
+        });
+    }
+    for (i, line) in lines.iter().enumerate() {
+        let y = r.center().y + (i as f32 - (lines.len() - 1) as f32 / 2.0) * 22.0;
+        p.text(pos2(r.center().x, y), Align2::CENTER_CENTER, line, theme::font_semibold(14.0), theme::TEXT());
+    }
 }
 
-const SORTS: [(&str, &str); 5] = [
+const SORTS: [(&str, &str); 6] = [
     ("default", "Folder order"),
     ("name", "Name"),
+    ("length", "Length"),
     ("modified", "Date modified"),
     ("size", "Size"),
     ("type", "Type"),

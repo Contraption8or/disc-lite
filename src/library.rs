@@ -21,12 +21,15 @@ pub enum ScanResult {
     Scanned { folder_id: String, tracks: Option<Vec<TrackRef>> },
 }
 
+/// Audio files Disc shows: the ones Premiere imports (so no FLAC).
+pub const AUDIO: [&str; 6] = ["mp3", "wav", "ogg", "aif", "aiff", "m4a"];
+
 fn file_kind(name: &str) -> Option<bool> {
     // Some(is_video)
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".mov") {
         Some(true)
-    } else if lower.ends_with(".mp3") || lower.ends_with(".wav") || lower.ends_with(".ogg") {
+    } else if AUDIO.iter().any(|e| lower.strip_suffix(e).is_some_and(|s| s.ends_with('.'))) {
         Some(false)
     } else {
         None
@@ -193,6 +196,14 @@ impl Library {
     /// For background work (file copies) that wants a rescan when it's done.
     pub fn scan_sender(&self) -> Sender<(String, PathBuf)> {
         self.scan_tx.clone()
+    }
+
+    /// A folder that couldn't be reached is back: watch it again.
+    pub fn rewatch(&mut self, id: &str) {
+        if let (Some(path), Some(w)) = (self.watched.get(id), self.watcher.as_mut()) {
+            let _ = w.unwatch(path);
+            let _ = w.watch(path, RecursiveMode::Recursive);
+        }
     }
 
     pub fn scan(&self, folder_id: &str, root: &str) {

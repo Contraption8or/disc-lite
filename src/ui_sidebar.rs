@@ -1,4 +1,4 @@
-//! The fixed-width column on the left: All Music, Favorites, and the folder
+//! The fixed-width column on the left: All music, Favorites, and the folder
 //! tree (VS Code style) with multi-select, rename, remove, and drag-to-move.
 //! Moving and removing only ever change Disc's own list — nothing on disk.
 
@@ -101,7 +101,7 @@ fn ask_remove(app: &mut DiscApp, ids: Vec<String>) {
                 .to_string(),
         )
     };
-    app.confirm = Some((Confirm { title, message, confirm_label: "Remove".into() }, PendingConfirm::RemoveFolders(ids)));
+    app.confirm = Some((Confirm { title, message, confirm_label: "Remove".into(), danger: false }, PendingConfirm::RemoveFolders(ids)));
 }
 
 /// Turns a drop target into (new parent, insert-before) for `move_nodes`.
@@ -175,20 +175,30 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
 
     let total = app.all_tracks.len();
     let favs = app.all_tracks.iter().filter(|t| app.favorites.contains(&t.id)).count();
-    if nav_row(ui, "all", "All Music", total, app.active == "all", |p, c, col| icons::music_note(p, c, 14.0, col)).clicked() {
+    if nav_row(ui, "all", "All music", total, app.active == "all", |p, c, col| icons::music_note(p, c, 16.0, col)).clicked() {
         app.set_active("all");
         app.sb.selected.clear();
     }
-    if nav_row(ui, "fav", "Favorites", favs, app.active == "favorites", |p, c, col| icons::heart(p, c, 12.0, col, false))
+    if nav_row(ui, "fav", "Favorites", favs, app.active == "favorites", |p, c, col| icons::heart(p, c, 16.0, col, false))
         .clicked()
     {
         app.set_active("favorites");
         app.sb.selected.clear();
     }
+    // Only there once something has been dragged out.
+    let used = app.recent_count();
+    if used > 0
+        && nav_row(ui, "recent", "Recently used", used, app.active == "recent", |p, c, col| icons::clock(p, c, 16.0, col))
+            .on_hover_text("Tracks you dragged into Premiere or another app, newest first.")
+            .clicked()
+    {
+        app.set_active("recent");
+        app.sb.selected.clear();
+    }
     // Only there once something has been removed from Disc.
     let removed = app.removed_tracks.len();
     if removed > 0
-        && nav_row(ui, "removed", "Removed", removed, app.active == "removed", |p, c, col| icons::eye_off(p, c, 14.0, col))
+        && nav_row(ui, "removed", "Removed", removed, app.active == "removed", |p, c, col| icons::eye_off(p, c, 16.0, col))
             .on_hover_text("Tracks you removed from Disc. Their files are still on disk.")
             .clicked()
     {
@@ -201,7 +211,7 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
     widgets::section_label(ui.painter(), head.left() + 7.0, head.center().y, "Folders");
     let add_r = Rect::from_center_size(pos2(head.right() - 13.0, head.center().y), vec2(22.0, 22.0));
-    let add = widgets::icon_button(ui, add_r, Id::new("add-folder"), true, |p, c, col| icons::folder_plus(p, c, 15.0, col));
+    let add = widgets::icon_button(ui, add_r, Id::new("add-folder"), true, |p, c, col| icons::folder_plus(p, c, 16.0, col));
     if add.on_hover_text("Add folders").clicked() {
         app.add_folders();
     }
@@ -255,7 +265,11 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             if !ui.is_rect_visible(rect) {
                 continue;
             }
-            let resp = ui.interact(rect, Id::new(("row", &row.key)), Sense::click_and_drag());
+            let mut resp = ui.interact(rect, Id::new(("row", &row.key)), Sense::click_and_drag());
+            if row.missing {
+                let path = app.node_dir(&row.key).map(|(d, _)| d.display().to_string()).unwrap_or_default();
+                resp = resp.on_hover_text(format!("Can't find {path}\nIf it was moved, right-click it and choose Change linked folder."));
+            }
             let p = ui.painter();
             let is_active = app.active == row.key;
             let is_selected = app.sb.selected.contains(&row.key);
@@ -280,13 +294,13 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             let x0 = rect.left() + 8.0 + row.depth as f32 * INDENT;
             let chev_r = Rect::from_center_size(pos2(x0 + 6.0, rect.center().y), vec2(16.0, ROW_H));
             if row.has_children {
-                icons::chevron(p, chev_r.center(), 14.0, theme::TEXT3(), row.expanded);
+                icons::chevron(p, chev_r.center(), 16.0, theme::TEXT3(), row.expanded);
             }
             let mut name_x = x0 + 16.0;
             if row.missing {
-                icons::warning(p, pos2(name_x + 6.0, rect.center().y), 13.0, theme::DANGER());
+                icons::warning(p, pos2(name_x + 6.0, rect.center().y), 16.0, theme::DANGER());
             } else {
-                icons::folder(p, pos2(name_x + 6.0, rect.center().y), 14.0, if is_active { theme::TEXT2() } else { theme::TEXT3() });
+                icons::folder(p, pos2(name_x + 6.0, rect.center().y), 16.0, if is_active { theme::TEXT2() } else { theme::TEXT3() });
             }
             name_x += 18.0;
 
@@ -410,12 +424,12 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                     actions.push(Action::StartRename(key.clone()));
                     ui.close();
                 }
-                if ui.button("Add Folder Inside…").on_hover_text("Pick folders on disk to show nested under this one").clicked() {
+                if ui.button("Add folder inside…").on_hover_text("Pick folders on disk to show nested under this one").clicked() {
                     actions.push(Action::AddInside(key.clone()));
                     ui.close();
                 }
                 if kind == NodeKind::Folder
-                    && ui.button("Change Linked Folder…").on_hover_text("Point this at a different folder on disk").clicked()
+                    && ui.button("Change linked folder…").on_hover_text("Point this at a different folder on disk. Favorites and tags carry over to the same files there.").clicked()
                 {
                     actions.push(Action::Relink(key.clone()));
                     ui.close();
@@ -591,7 +605,7 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                         app.sb.selected = [key.clone()].into();
                     }
                 } else if ctrl {
-                    if app.sb.selected.is_empty() && !matches!(app.active.as_str(), "all" | "favorites" | "removed") {
+                    if app.sb.selected.is_empty() && !DiscApp::is_builtin_list(&app.active) {
                         app.sb.selected.insert(app.active.clone());
                     }
                     if !app.sb.selected.remove(&key) {
@@ -639,7 +653,7 @@ fn sidebar_body(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         });
         if del {
             let mut keys: Vec<String> = app.sb.selected.iter().cloned().collect();
-            if keys.is_empty() && !matches!(app.active.as_str(), "all" | "favorites" | "removed") {
+            if keys.is_empty() && !DiscApp::is_builtin_list(&app.active) {
                 keys.push(app.active.clone());
             }
             let ids = removable(app, &keys);
@@ -732,6 +746,7 @@ fn footer(app: &mut DiscApp, ui: &mut egui::Ui) {
                         "You have {VERSION}. Disc Lite will download the new version, then close and reopen itself. Your folders and settings stay as they are."
                     ),
                     confirm_label: "Update".into(),
+                    danger: false,
                 },
                 PendingConfirm::Update(rel),
             ));
@@ -746,7 +761,7 @@ fn claude_menu(app: &mut DiscApp, ui: &mut egui::Ui, center: egui::Pos2) {
     let r = Rect::from_center_size(center, vec2(26.0, 26.0));
     let open = app.ai_menu_open;
     let resp = widgets::icon_button(ui, r, Id::new("claude-icon"), true, |p, c, col| {
-        icons::sparkle(p, c, 15.0, if open { theme::ACCENT() } else { col })
+        icons::sparkle(p, c, 16.0, if open { theme::ACCENT() } else { col })
     })
     .on_hover_text("Connect to Claude");
     if resp.clicked() {

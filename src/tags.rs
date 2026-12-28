@@ -155,13 +155,6 @@ pub fn rename(tags: &mut Tags, old: &str, new: &str) {
     }
 }
 
-/// Does `track` have a tag containing the search text? (A leading "#" in
-/// the search is ignored, so "#epic" works too.)
-pub fn matches(tags: &Tags, track: &str, query_lower: &str) -> bool {
-    let q = query_lower.trim().trim_start_matches('#').trim();
-    !q.is_empty() && tags.get(track).is_some_and(|l| l.iter().any(|t| t.to_lowercase().contains(q)))
-}
-
 /// Every tag in use, most-used first (ties alphabetical), with counts.
 pub fn all(tags: &Tags) -> Vec<(String, usize)> {
     let mut counts: HashMap<String, (String, usize)> = HashMap::new();
@@ -256,16 +249,10 @@ mod tests {
         assert_eq!(add(&mut t, "b.mp3", "EPIC"), 1);
         assert_eq!(t["b.mp3"], vec!["Epic".to_string()]);
 
-        assert!(matches(&t, "a.mp3", "lo"));
-        assert!(matches(&t, "b.mp3", "#epic"));
-        assert!(!matches(&t, "b.mp3", "intro"));
-        assert!(!matches(&t, "c.mp3", "epic"));
-        assert!(!matches(&t, "a.mp3", "#"));
-
         assert_eq!(all(&t), vec![("Epic".into(), 2), ("intro".into(), 1), ("Lofi".into(), 1)]);
 
         rename(&mut t, "a.mp3", "A2.mp3");
-        assert!(matches(&t, "A2.mp3", "intro") && !t.contains_key("a.mp3"));
+        assert!(t["A2.mp3"].contains(&"intro".to_string()) && !t.contains_key("a.mp3"));
         remove(&mut t, "b.mp3", "epic");
         assert!(!t.contains_key("b.mp3"), "empty lists are dropped");
     }

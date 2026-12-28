@@ -29,6 +29,8 @@ pub fn draw_left(painter: &Painter, x: f32, y: f32, galley: Arc<Galley>) {
 pub enum ButtonKind {
     /// Filled with the accent — the one primary action.
     Primary,
+    /// Filled red, for deleting.
+    Danger,
     /// A soft filled button with an outline.
     Secondary,
     /// Text only, highlight on hover.
@@ -61,6 +63,11 @@ pub fn button(
             p.rect_filled(rect, theme::RADIUS, theme::mix(theme::ACCENT(), theme::ACCENT_HOVER(), t).gamma_multiply(alpha));
             theme::ACCENT_TEXT()
         }
+        ButtonKind::Danger => {
+            let red = theme::DANGER();
+            p.rect_filled(rect, theme::RADIUS, theme::mix(red, theme::TEXT(), 0.15 * t).gamma_multiply(alpha));
+            if theme::contrast(red, Color32::BLACK) > theme::contrast(red, Color32::WHITE) { Color32::BLACK } else { Color32::WHITE }
+        }
         ButtonKind::Secondary => {
             p.rect_filled(rect, theme::RADIUS, theme::FIELD().gamma_multiply(alpha));
             p.rect_filled(rect, theme::RADIUS, theme::HOVER().gamma_multiply(t));
@@ -90,6 +97,8 @@ pub struct Confirm {
     pub title: String,
     pub message: String,
     pub confirm_label: String,
+    /// It destroys something: the button is red.
+    pub danger: bool,
 }
 
 pub enum ConfirmResult {
@@ -110,7 +119,7 @@ pub fn confirm_modal(ctx: &egui::Context, c: &Confirm) -> ConfirmResult {
             ui.label(egui::RichText::new(&c.message).font(theme::font(13.0)).color(theme::TEXT2()));
             ui.add_space(16.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if button(ui, &c.confirm_label, ButtonKind::Primary, true, None).clicked() {
+                if button(ui, &c.confirm_label, if c.danger { ButtonKind::Danger } else { ButtonKind::Primary }, true, None).clicked() {
                     result = ConfirmResult::Confirmed;
                 }
                 if button(ui, "Cancel", ButtonKind::Ghost, true, None).clicked() {

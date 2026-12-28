@@ -16,6 +16,7 @@ mod migrate;
 mod model;
 mod persist;
 mod scroll;
+mod search;
 mod theme;
 mod titlebar;
 mod tags;
@@ -30,6 +31,7 @@ mod ui_theme;
 mod ui_tracks;
 mod update;
 mod waveform;
+mod window;
 mod widgets;
 
 use eframe::egui;

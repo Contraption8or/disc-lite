@@ -53,7 +53,7 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
         .filter(|t| typed.is_empty() || t.to_lowercase().contains(&typed))
         .take(16)
         .collect();
-    let subtitle = if total == 1 { tracks[0].stem.clone() } else { format!("{total} songs") };
+    let subtitle = if total == 1 { tracks[0].stem.clone() } else { format!("{total} tracks") };
 
     let mut remove: Option<String> = None;
     let mut add: Option<String> = None;
@@ -75,7 +75,7 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
             // click it to add to the rest, × to remove from all.
             let font = theme::font(12.5);
             if current.is_empty() {
-                let none = if total == 1 { "No tags yet." } else { "None of these songs have tags yet." };
+                let none = if total == 1 { "No tags yet." } else { "None of these tracks have tags yet." };
                 ui.label(egui::RichText::new(none).font(theme::font(12.5)).color(theme::TEXT3()));
             } else {
                 ui.horizontal_wrapped(|ui| {
@@ -111,14 +111,14 @@ pub fn show(app: &mut DiscApp, ctx: &egui::Context) {
                         draw_x(p, xc, if x_lit { theme::TEXT() } else { theme::TEXT3() });
                         tag_menu(&body, t, &mut picked);
                         if on_all {
-                            let tip = if total == 1 { "Remove this tag".to_string() } else { format!("Remove from all {total} songs") };
+                            let tip = if total == 1 { "Remove this tag".to_string() } else { format!("Remove from all {total} tracks") };
                             if body.on_hover_text(tip).clicked() {
                                 remove = Some(t.clone());
                             }
                         } else {
-                            if xresp.is_some_and(|x| x.on_hover_text(format!("Remove from all {total} songs")).clicked()) {
+                            if xresp.is_some_and(|x| x.on_hover_text(format!("Remove from all {total} tracks")).clicked()) {
                                 remove = Some(t.clone());
-                            } else if body.on_hover_text(format!("On {n} of {total} songs — click to add it to all")).clicked() {
+                            } else if body.on_hover_text(format!("On {n} of {total} tracks — click to add it to all")).clicked() {
                                 add = Some(t.clone());
                             }
                         }
@@ -275,7 +275,7 @@ fn tag_menu(resp: &egui::Response, tag: &str, pick: &mut Option<TagPick>) {
             *pick = Some(TagPick::Rename(tag.to_string()));
             ui.close();
         }
-        if ui.button(egui::RichText::new(format!("Delete \u{201c}{tag}\u{201d} from All Songs\u{2026}")).color(theme::DANGER())).clicked() {
+        if ui.button(egui::RichText::new(format!("Delete \u{201c}{tag}\u{201d} from all tracks\u{2026}")).color(theme::DANGER())).clicked() {
             *pick = Some(TagPick::Delete(tag.to_string()));
             ui.close();
         }
@@ -311,7 +311,7 @@ pub fn show_rename(app: &mut DiscApp, ctx: &egui::Context) {
             ui.set_width(360.0);
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             ui.label(egui::RichText::new(format!("Rename \u{201c}{old}\u{201d}")).font(theme::font_semibold(14.0)).color(theme::TEXT()));
-            let songs = if n == 1 { "1 song".to_string() } else { format!("{n} songs") };
+            let songs = if n == 1 { "1 track".to_string() } else { format!("{n} tracks") };
             ui.label(egui::RichText::new(format!("On {songs}. The new name applies to all of them.")).font(theme::font(12.5)).color(theme::TEXT3()));
             ui.add_space(8.0);
 
@@ -336,7 +336,7 @@ pub fn show_rename(app: &mut DiscApp, ctx: &egui::Context) {
             // Say when this will merge two tags.
             if let Some((name, true)) = &target {
                 let theirs = crate::tags::count(&app.settings.tags, name);
-                let s = if theirs == 1 { "1 song".to_string() } else { format!("{theirs} songs") };
+                let s = if theirs == 1 { "1 track".to_string() } else { format!("{theirs} tracks") };
                 ui.add_space(2.0);
                 ui.label(
                     egui::RichText::new(format!("\u{201c}{name}\u{201d} already exists ({s}), so the two tags will be merged."))

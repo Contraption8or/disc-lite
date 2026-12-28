@@ -45,7 +45,8 @@ pub struct Settings {
     /// The dot pattern behind the track list.
     #[serde(default = "yes")]
     pub dots: bool,
-    /// Track list order: "default" (folder order), "name", "modified", "size", "type".
+    /// Track list order: "default" (folder order), "name", "length",
+    /// "modified", "size", "type".
     #[serde(default = "default_sort")]
     pub sort: String,
     pub sort_desc: bool,
@@ -54,6 +55,19 @@ pub struct Settings {
     pub expanded: Vec<String>,
     pub placement: HashMap<String, String>,
     pub order: HashMap<String, Vec<String>>,
+    /// Tracks dragged out of Disc, newest first.
+    pub recent: Vec<Used>,
+    /// Where the window was, and whether it stays on top.
+    pub window: Option<crate::window::Place>,
+    pub pinned: bool,
+}
+
+/// A track that was dragged out, and when (seconds since 1970).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Used {
+    pub id: String,
+    #[serde(default)]
+    pub at: u64,
 }
 
 impl Default for Settings {
@@ -75,6 +89,9 @@ impl Default for Settings {
             expanded: Vec::new(),
             placement: HashMap::new(),
             order: HashMap::new(),
+            recent: Vec::new(),
+            window: None,
+            pinned: false,
         }
     }
 }
@@ -86,6 +103,13 @@ impl Settings {
         all.extend(self.custom_themes.iter().cloned());
         let i = all.iter().position(|t| t.id == id).unwrap_or(0);
         all.swap_remove(i)
+    }
+
+    /// Notes that these tracks were just used (newest first, 50 at most).
+    pub fn note_used(&mut self, ids: &[String], at: u64) {
+        self.recent.retain(|u| !ids.contains(&u.id));
+        self.recent.splice(0..0, ids.iter().map(|id| Used { id: id.clone(), at }));
+        self.recent.truncate(50);
     }
 
     /// Adds a theme of the user's, or updates it if it's one of theirs
@@ -158,6 +182,19 @@ pub fn save(settings: &Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recently_used_is_newest_first_without_repeats() {
+        let mut s = Settings::default();
+        s.note_used(&["a".into(), "b".into()], 1);
+        s.note_used(&["b".into(), "c".into()], 2);
+        let ids: Vec<&str> = s.recent.iter().map(|u| u.id.as_str()).collect();
+        assert_eq!(ids, ["b", "c", "a"]);
+        for i in 0..80 {
+            s.note_used(&[i.to_string()], 3);
+        }
+        assert_eq!((s.recent.len(), s.recent[0].id.as_str()), (50, "79"));
+    }
 
     #[test]
     fn saving_themes() {

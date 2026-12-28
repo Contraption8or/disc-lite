@@ -18,7 +18,7 @@ pub fn show(app: &mut DiscApp, ui: &mut Ui, r: Rect) {
     let col = theme::mix(theme::TEXT2(), theme::TEXT(), lit);
     let p = ui.painter();
     p.rect_filled(r, theme::RADIUS, theme::HOVER().gamma_multiply(lit));
-    icons::gear(p, pos2(r.left() + 14.0, r.center().y), 14.0, col);
+    icons::sliders(p, pos2(r.left() + 14.0, r.center().y), 16.0, col);
     p.text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, "Settings", theme::font(12.5), col);
     if resp.clicked() {
         let open = !app.settings_open;

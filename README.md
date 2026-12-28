@@ -11,46 +11,61 @@ quarter of a second, and a fraction of the Electron version's memory.
 ## What's in it
 
 - **One fixed-width folder column** on the left (260px, never resizes with the
-  window): *All Music*, *Favorites*, then a VS Code-style folder tree. The
+  window): *All music*, *Favorites*, *Recently used* (tracks you dragged into
+  another app, newest first), then a VS Code-style folder tree. The
   folder icon with `+` adds folders (multi-select); double-click a folder to
   rename it; hover for `×` to remove it (files on disk are never touched).
-  Right-click a folder → *Add Folder Inside…* to pick folders on disk that
+  Right-click a folder → *Add folder inside…* to pick folders on disk that
   show nested under it (the picker opens in that folder, and its "New folder"
-  button makes a fresh one), or *Change Linked Folder…* to point a folder at a
-  different directory while keeping its place in the tree.
+  button makes a fresh one), or *Change linked folder…* to point a folder at a
+  different directory while keeping its place in the tree; favorites, tags and
+  removed tracks carry over to the same files there. A folder that can't be
+  found says so, with a *Locate folder…* button that does the same.
 - **Move folders around** by dragging: drop on the top/bottom edge of a row to
   put it before/after, on the middle to nest it inside. Hovering a collapsed
   folder opens it; `Esc` cancels. Shift/Ctrl-click to select several, then
   drag them together or remove them all from Disc. Moves only change Disc's
   list — nothing on disk moves.
 - **Track list** with a waveform per row. Click the waveform to seek, **drag
-  it out onto Premiere's timeline** (or Explorer, a DAW, ...), heart to
-  favorite, right-click for Rename / Copy File Path / Reveal in Explorer /
-  Remove from Disc (hides it; the file stays put, `Ctrl+Z` brings it back) /
-  Delete (to the Recycle Bin). Removed tracks are listed under *Removed* in
-  the sidebar, with Restore per track or *Restore all*. Shift+click a play
-  button to start the song from the beginning. *Sort* (next to Import)
-  orders the list by name, date modified, size or type; pick the same one
-  again to reverse it. The choice is remembered.
+  a row out onto Premiere's timeline** (or Explorer, a DAW, ...) from
+  anywhere on it. Dragging a selected row brings the whole selection, and
+  playback pauses once it's dropped. Heart to favorite, right-click for
+  Rename / Edit tags / Copy file path / Reveal in Explorer / Remove from Disc
+  (hides it; the file stays put, `Ctrl+Z` brings it back) / Delete file (to
+  the Recycle Bin). With several selected, the menu acts on all of them.
+  Removed tracks are listed under *Removed* in the sidebar, with Restore per
+  track or *Restore all*. Shift+click a play button to start the song from
+  the beginning. *Sort* orders the list by name, length, date modified, size
+  or type; pick the same one again to reverse it. The choice is remembered.
+- **Files**: mp3, wav, aiff, m4a, ogg, and mov (video, for dragging out only).
+  Files that change on disk get a fresh waveform; ones that can't be read say
+  so and are skipped.
 - **Play** whatever's shown, with a bottom bar (prev, play, next, loop,
   shuffle, volume, pin on top). Play follows the Shuffle toggle; with it on,
   the queue reshuffles and keeps going at the end. Loop repeats the current
-  track.
-- **Tags**: right-click a song → *Edit Tags…* to label it ("epic", "intro",
+  track. Click the track's name in the bar to find it in the list.
+- **Tags**: right-click a track → *Edit tags…* to label it ("epic", "intro",
   ...). Tags show as small chips on the row; click one to see everything
   with that tag. Tags follow a file when it is renamed. To tag several
   songs at once, select them (click, Ctrl+click, Shift+click, or Ctrl+A)
-  and use *Tag N Songs* in the toolbar or right-click → *Edit Tags for N
-  Songs…*; tags only some of them have show a count, and clicking one adds
+  and use *Tag N tracks* in the toolbar or right-click → *Edit tags…*; tags only some of them have show a count, and clicking one adds
   it to the rest. Right-click any tag chip → *Rename…* to rename it on
   every song (renaming it to a tag that already exists merges the two), or
-  *Delete "tag" from All
-  Songs…* to get rid of a tag everywhere (`Ctrl+Z` brings it back).
-- **Search** across all music, by file name or tag. Drop audio files onto the window (or use
-  *Import*) to copy them into the folder you're viewing.
-- Keys: `Space` play/pause · `←`/`→` seek 5s · `↑`/`↓` volume · `S` shuffle · `L` loop · `Ctrl+Z` undo (remove, restore, rename, tag rename/delete) ·
-  `Ctrl+F` or `/` search · in the track list: `Ctrl+A` select all, `Esc` clear selection · in the folder column: `Delete` remove selected,
-  `Ctrl+A` select all, `Esc` clear selection.
+  *Delete "tag" from all tracks…* to get rid of a tag everywhere (`Ctrl+Z` brings it back).
+- **Search** by file name, tag and folder: every word has to match something,
+  in any order. `#epic` finds just that tag. It covers all music; started in
+  a folder, it can be narrowed to that folder. `Enter` or `↓` goes to the
+  results.
+- **Drop** audio files onto the window (or use *Import*) to copy them into the
+  folder you're viewing. Drop folders to add them to Disc where they are.
+- Keys: `↑`/`↓` select a track, and play it if music is playing (`Shift`
+  extends the selection) · `Enter` play from the start · `Space` play/pause ·
+  `←`/`→` seek 5s · `Ctrl+↑`/`Ctrl+↓` volume · `S` shuffle · `L` loop · `F2`
+  rename · `Delete` remove from Disc · `Ctrl+A` select all · `Ctrl+F` or `/`
+  search · `Esc` clear the search, then the selection · `Ctrl+Z` undo (remove,
+  restore, rename, tag rename/delete). In the folder column: `Delete` remove
+  selected, `Ctrl+A` select all, `Esc` clear selection.
+- The window comes back where you left it, at the same size.
 
 **Settings** (bottom of the folder column): how far the mouse wheel moves the
 track list and the folder list, how long they drift afterwards, an optional
@@ -127,7 +142,9 @@ run against a throwaway profile instead.
 - `src/update.rs` — update check at launch and the in-place exe swap
 - `src/connector.rs` — the app's local bridge for Claude; `src/mcp.rs` —
   the `--mcp` server Claude runs; `src/claude_setup.rs` — the Connect button
-- `src/tags.rs`, `src/ui_tags.rs` — song tags and the Edit Tags dialog
+- `src/search.rs` — what the search box matches
+- `src/window.rs` — remembering the window's place
+- `src/tags.rs`, `src/ui_tags.rs` — track tags and the Edit tags dialog
 - `src/scroll.rs` — mouse wheel speed, drift and boost;
   `src/ui_settings.rs` — the Settings panel
 - `src/eyedropper.rs` — picking a color off the screen

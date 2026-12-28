@@ -20,15 +20,18 @@ pub fn show(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     });
 }
 
-fn now_playing(app: &DiscApp, ui: &mut egui::Ui, r: Rect) {
+fn now_playing(app: &mut DiscApp, ui: &mut egui::Ui, r: Rect) {
+    let Some(resp) = app.current.is_some().then(|| ui.interact(r.shrink2(vec2(0.0, 14.0)), Id::new("now-playing"), Sense::click())) else {
+        ui.painter().text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, "Nothing playing", theme::font(12.5), theme::TEXT3());
+        return;
+    };
+    widgets::hand(&resp, true);
+    let resp = resp.on_hover_text("Show in the list");
     let p = ui.painter();
     let cy = r.center().y;
     let x = r.left();
     let w = (r.right() - x).max(0.0);
-    let Some(t) = &app.current else {
-        p.text(pos2(x, cy), Align2::LEFT_CENTER, "Nothing playing", theme::font(12.5), theme::TEXT3());
-        return;
-    };
+    let Some(t) = &app.current else { return };
     let title = widgets::elided(p, &t.stem, theme::font_semibold(12.5), theme::TEXT(), w);
     widgets::draw_left(p, x, cy - 8.0, title);
     let sub = match app.queue_index {
@@ -37,6 +40,9 @@ fn now_playing(app: &DiscApp, ui: &mut egui::Ui, r: Rect) {
     };
     let sub = widgets::elided(p, &sub, theme::font(11.5), theme::TEXT3(), w);
     widgets::draw_left(p, x, cy + 9.0, sub);
+    if resp.clicked() {
+        app.show_current();
+    }
 }
 
 fn transport(app: &mut DiscApp, ui: &mut egui::Ui, r: Rect) {
@@ -46,7 +52,7 @@ fn transport(app: &mut DiscApp, ui: &mut egui::Ui, r: Rect) {
 
     let shuffle_on = app.settings.shuffle;
     let tip = if shuffle_on { "Shuffle: ON — click to turn off (S)" } else { "Shuffle: OFF — click to turn on (S)" };
-    if toggle_button(ui, at(-76.0, 26.0), "shuffle", shuffle_on, |p, c, col| icons::shuffle(p, c, 15.0, col))
+    if toggle_button(ui, at(-76.0, 26.0), "shuffle", shuffle_on, |p, c, col| icons::shuffle(p, c, 16.0, col))
         .on_hover_text(tip)
         .clicked()
     {
@@ -83,7 +89,7 @@ fn transport(app: &mut DiscApp, ui: &mut egui::Ui, r: Rect) {
     }
     let loop_on = app.settings.loop_one;
     let tip = if loop_on { "Loop: ON — repeating this track (L)" } else { "Loop: OFF — click to repeat this track (L)" };
-    if toggle_button(ui, at(76.0, 26.0), "loop", loop_on, |p, c, col| icons::repeat_one(p, c, 15.0, col)).on_hover_text(tip).clicked() {
+    if toggle_button(ui, at(76.0, 26.0), "loop", loop_on, |p, c, col| icons::repeat(p, c, 16.0, col)).on_hover_text(tip).clicked() {
         app.toggle_loop();
     }
 
@@ -96,7 +102,8 @@ fn transport(app: &mut DiscApp, ui: &mut egui::Ui, r: Rect) {
     let frac = if known { (pos / duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
     let bar = Rect::from_min_max(pos2(r.left() + 46.0, y - 8.0), pos2(r.right() - 46.0, y + 8.0));
     let shown = if known { pos.min(duration) } else { pos };
-    p.text(pos2(bar.left() - 10.0, y), Align2::RIGHT_CENTER, format_duration(shown), theme::font(11.0), theme::TEXT2());
+    let at = if loaded && shown < 0.5 { "0:00".to_string() } else { format_duration(shown) };
+    p.text(pos2(bar.left() - 10.0, y), Align2::RIGHT_CENTER, at, theme::font(11.0), theme::TEXT2());
     p.text(pos2(bar.right() + 10.0, y), Align2::LEFT_CENTER, format_duration(duration), theme::font(11.5), theme::TEXT3());
     if let (_, Some(f)) = widgets::slider(ui, bar, Id::new("progress"), frac, loaded) {
         if let Some(t) = app.current.clone() {
@@ -110,7 +117,7 @@ fn right_side(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, r: Rect
     let mut x = r.right();
     let pinned = app.pinned;
     let pin_r = Rect::from_center_size(pos2(x - 15.0, cy), vec2(26.0, 26.0));
-    if toggle_button(ui, pin_r, "pin", pinned, |p, c, col| icons::lock(p, c, 15.0, col, pinned))
+    if toggle_button(ui, pin_r, "pin", pinned, |p, c, col| icons::pin(p, c, 16.0, col, pinned))
         .on_hover_text(if pinned { "Unpin (stop staying on top)" } else { "Pin on top of other windows" })
         .clicked()
     {
@@ -131,9 +138,9 @@ fn right_side(app: &mut DiscApp, ui: &mut egui::Ui, ctx: &egui::Context, r: Rect
             app.set_volume(app.settings.volume + scroll / 1000.0);
         }
     }
-    resp.on_hover_text(format!("Volume {}%", (vol * 100.0).round()));
+    resp.on_hover_text(format!("Volume {}% (Ctrl+Up / Ctrl+Down)", (vol * 100.0).round()));
     let spk = Rect::from_center_size(pos2(bar.left() - 24.0, cy), vec2(26.0, 26.0));
-    if widgets::icon_button(ui, spk, Id::new("mute"), true, |p, c, col| icons::speaker(p, c, 17.0, col, vol)).clicked() {
+    if widgets::icon_button(ui, spk, Id::new("mute"), true, |p, c, col| icons::speaker(p, c, 16.0, col, vol)).clicked() {
         app.toggle_mute();
     }
 }

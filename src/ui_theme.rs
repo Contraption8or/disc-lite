@@ -144,7 +144,7 @@ pub fn surprise(spec: &mut ThemeSpec, mut r: impl FnMut() -> f32) {
 pub fn show(app: &mut DiscApp, ui: &mut Ui, center: egui::Pos2) {
     let r = Rect::from_center_size(center, vec2(26.0, 26.0));
     let resp = widgets::icon_button(ui, r, Id::new("theme-icon"), true, |p, c, col| {
-        icons::palette(p, c, 15.0, if app.theme_menu_open { theme::ACCENT() } else { col })
+        icons::palette(p, c, 16.0, if app.theme_menu_open { theme::ACCENT() } else { col })
     })
     .on_hover_text("Themes");
     if resp.clicked() {
@@ -282,7 +282,7 @@ fn tiles(app: &DiscApp, ui: &mut Ui, specs: &[ThemeSpec], mine: bool, pick: &mut
             widgets::hand(&e, true);
             let p = ui.painter();
             p.rect_filled(er, 3.0, Color32::from_black_alpha(if e.hovered() { 220 } else { 150 }));
-            icons::pencil(p, er.center(), 11.0, Color32::WHITE);
+            icons::pencil(p, er.center(), 13.0, Color32::WHITE);
             edit = e.on_hover_text(if mine { "Edit" } else { "Make your own version" }).clicked();
         }
         if edit {
@@ -432,7 +432,7 @@ fn editor(app: &mut DiscApp, ui: &mut Ui) {
     }
     let dr = Rect::from_min_size(pos2(hex_r.right() + 6.0, r.top()), vec2(30.0, 30.0));
     let busy = ed.picking.is_some();
-    let resp = widgets::icon_button(ui, dr, Id::new("theme-eyedropper"), !busy, |p, c, col| icons::eyedropper(p, c, 15.0, col));
+    let resp = widgets::icon_button(ui, dr, Id::new("theme-eyedropper"), !busy, |p, c, col| icons::eyedropper(p, c, 16.0, col));
     ui.painter().rect_stroke(dr, theme::RADIUS, Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
     if resp.on_hover_text("Pick a color from anywhere on your screen").clicked() {
         ed.picking = Some(crate::eyedropper::start(ui.ctx()));
@@ -467,7 +467,7 @@ fn editor(app: &mut DiscApp, ui: &mut Ui) {
     let r = line(ui, 32.0);
     let mut left = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
     left.spacing_mut().item_spacing.x = 2.0;
-    if widgets::button(&mut left, "Surprise me", ButtonKind::Secondary, true, Some(&|p, c, col| icons::sparkle(p, c, 13.0, col)))
+    if widgets::button(&mut left, "Surprise me", ButtonKind::Secondary, true, Some(&|p, c, col| icons::sparkle(p, c, 14.0, col)))
         .on_hover_text("Random colors that go together")
         .clicked()
     {
@@ -476,7 +476,7 @@ fn editor(app: &mut DiscApp, ui: &mut Ui) {
     let mut delete = false;
     if ed.existing {
         let (tr, _) = left.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-        delete = widgets::icon_button(&mut left, tr, Id::new("theme-delete"), true, |p, c, col| icons::trash(p, c, 15.0, col))
+        delete = widgets::icon_button(&mut left, tr, Id::new("theme-delete"), true, |p, c, col| icons::trash(p, c, 16.0, col))
             .on_hover_text("Delete this theme")
             .clicked();
     }
@@ -498,6 +498,7 @@ fn editor(app: &mut DiscApp, ui: &mut Ui) {
                 title: format!("Delete \"{}\"?", spec.name),
                 message: "This theme will be gone for good.".into(),
                 confirm_label: "Delete".into(),
+                danger: true,
             },
             PendingConfirm::DeleteTheme(spec.id.clone()),
         ));

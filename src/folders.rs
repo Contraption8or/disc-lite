@@ -87,6 +87,24 @@ pub fn relink(settings: &mut Settings, id: &str, path: &str) -> Result<bool, Str
     Ok(true)
 }
 
+/// A folder moved from `old_root` to `new_root`: pairs up the paths Disc has
+/// notes on (`stored`: favorites, tags, ...) with the same files in the new
+/// place, by where they are inside the folder.
+pub fn moved_files<'a>(old_root: &str, new_root: &str, stored: impl IntoIterator<Item = &'a String>, found: &[String]) -> Vec<(String, String)> {
+    fn inside(root: &str, path: &str) -> Option<String> {
+        let norm = |s: &str| s.replace('/', "\\").to_lowercase();
+        let rest = norm(path);
+        let rest = rest.strip_prefix(norm(root).trim_end_matches('\\'))?;
+        rest.strip_prefix('\\').map(String::from)
+    }
+    let there: std::collections::HashMap<String, &String> = found.iter().filter_map(|p| Some((inside(new_root, p)?, p))).collect();
+    let mut out: Vec<(String, String)> =
+        stored.into_iter().filter_map(|p| Some((p.clone(), (*there.get(&inside(old_root, p)?)?).clone()))).filter(|(a, b)| a != b).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +199,19 @@ mod tests {
 
         assert_eq!(relink(&mut s, "b", r"f:\library\delta\"), Ok(false));
         assert!(relink(&mut s, "b", r"F:\Library\Gamma").unwrap_err().contains("Gamma"));
+    }
+
+    #[test]
+    fn files_are_matched_by_where_they_are_in_the_folder() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let stored = s(&[r"D:\Music\a.mp3", r"D:\Music\Sub\b.wav", r"D:\Music\gone.mp3", r"D:\Music 2\a.mp3", r"D:\Music\a.mp3"]);
+        let found = s(&[r"E:\Lib\A.mp3", r"E:\Lib\Sub\b.wav", r"E:\Lib\new.mp3"]);
+        assert_eq!(
+            moved_files(r"D:\Music", r"E:\Lib\", &stored, &found),
+            vec![
+                (r"D:\Music\Sub\b.wav".to_string(), r"E:\Lib\Sub\b.wav".to_string()),
+                (r"D:\Music\a.mp3".to_string(), r"E:\Lib\A.mp3".to_string()),
+            ]
+        );
     }
 }

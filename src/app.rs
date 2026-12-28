@@ -8,6 +8,8 @@ use crate::audio::Audio;
 use crate::library::{self, Library, ScanResult};
 use crate::model::TrackRef;
 use crate::persist::{self, Settings};
+use crate::model::{now_secs, tracks as n_tracks};
+use crate::search::Query;
 use crate::tree::{self, Model, parse_selection};
 use crate::waveform::Waveforms;
 use crate::widgets::{Confirm, ConfirmResult};
@@ -72,9 +74,11 @@ pub struct DiscApp {
     pub view: Vec<TrackRef>,
     view_dirty: bool,
 
-    /// "all" | "favorites" | "removed" | a tree node key
+    /// "all" | "favorites" | "recent" | "removed" | a tree node key
     pub active: String,
     pub search: String,
+    /// The search looks only in `active` instead of in everything.
+    pub search_here: bool,
     pub search_focus_requested: bool,
 
     pub library: Library,
@@ -118,6 +122,24 @@ pub struct DiscApp {
     /// range starts.
     pub track_sel: HashSet<String>,
     pub track_anchor: Option<String>,
+    /// The row the arrow keys move on from: the last one selected.
+    pub track_lead: Option<String>,
+    /// Scroll the track list to this song, or to the top, next frame.
+    pub reveal: Option<String>,
+    pub scroll_top: bool,
+    /// Where the track list is scrolled to, and how tall it is.
+    pub track_scroll: (f32, f32),
+    /// Holding an arrow key: the song to play once it settles.
+    play_soon: Option<(String, Instant)>,
+    /// Songs that wouldn't play.
+    pub unplayable: HashSet<String>,
+    /// The Length sort is waiting for songs to be looked at.
+    awaiting_lengths: bool,
+    /// The order of the list changed; the queue should follow.
+    queue_dirty: bool,
+    /// Folders just linked to another place: id -> where they were.
+    moved_from: HashMap<String, String>,
+    was_focused: bool,
     pub renaming_focus_requested: bool,
     pub confirm: Option<(Confirm, PendingConfirm)>,
     pub toast: Option<(String, Instant)>,
@@ -153,6 +175,13 @@ impl DiscApp {
         }
         theme::install_fonts(&ctx);
         theme::apply(&ctx, &settings.theme_spec(&settings.theme));
+        if let Some(place) = settings.window {
+            crate::window::restore(cc, place);
+            if place.maximized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+        }
+        let pinned = settings.pinned;
 
         let audio = Audio::new().ok();
         if let Some(a) = &audio {
@@ -175,6 +204,7 @@ impl DiscApp {
             view_dirty: true,
             active: "all".into(),
             search: String::new(),
+            search_here: false,
             search_focus_requested: false,
             library: Library::new(ctx.clone()),
             waves: Waveforms::new(ctx.clone(), persist::waveform_cache_path()),
@@ -182,7 +212,7 @@ impl DiscApp {
             current: None,
             queue: Vec::new(),
             queue_index: None,
-            pinned: false,
+            pinned,
             muted_volume: None,
             sb: SidebarState::default(),
             theme_menu_open: false,
@@ -202,6 +232,16 @@ impl DiscApp {
             tag_rename: None,
             track_sel: HashSet::new(),
             track_anchor: None,
+            track_lead: None,
+            reveal: None,
+            scroll_top: false,
+            track_scroll: (0.0, 0.0),
+            play_soon: None,
+            unplayable: HashSet::new(),
+            awaiting_lengths: false,
+            queue_dirty: false,
+            moved_from: HashMap::new(),
+            was_focused: true,
             renaming_focus_requested: false,
             confirm: None,
             toast: if imported {
@@ -221,6 +261,9 @@ impl DiscApp {
             app.show_toast("No audio output device found — playback is unavailable");
         }
         app.sync_folders();
+        if app.pinned {
+            app.apply_pin(&ctx);
+        }
         // Quietly look for a newer release; the footer shows an Update
         // button only if there is one.
         app.updater.check(&ctx);
@@ -236,6 +279,7 @@ impl DiscApp {
         self.settings_dirty_at = Some(Instant::now());
     }
 
+    #[cfg(test)]
     pub fn mark_view_dirty(&mut self) {
         self.view_dirty = true;
     }
@@ -276,7 +320,22 @@ impl DiscApp {
                     self.missing.insert(folder_id);
                 }
                 Some(t) => {
-                    self.missing.remove(&folder_id);
+                    if self.missing.remove(&folder_id) {
+                        self.library.rewatch(&folder_id);
+                    }
+                    self.carry_over(&folder_id, &t);
+                    // Files that were written to since: their waveform and
+                    // length are out of date. (Ones that couldn't be read
+                    // get another try too: they may have been mid-copy.)
+                    let before: HashMap<&String, (u64, u64)> =
+                        self.folder_tracks.get(&folder_id).into_iter().flatten().map(|t| (&t.id, (t.size, t.modified))).collect();
+                    for t in &t {
+                        let changed = before.get(&t.id).is_some_and(|b| *b != (t.size, t.modified));
+                        if changed || self.waves.failed(&t.id) {
+                            self.waves.forget(&t.id);
+                            self.unplayable.remove(&t.id);
+                        }
+                    }
                     self.folder_tracks.insert(folder_id, t);
                 }
             }
@@ -284,7 +343,86 @@ impl DiscApp {
         }
     }
 
+    /// The first scan of a folder that was linked to another place: hearts,
+    /// tags, removed tracks and so on move along to the same files there.
+    /// Whatever has no match keeps waiting under its old path.
+    fn carry_over(&mut self, folder_id: &str, found: &[TrackRef]) {
+        let Some(old_root) = self.moved_from.get(folder_id).cloned() else { return };
+        let Some(new_root) = self.settings.folders.iter().find(|f| f.id == folder_id).map(|f| f.folder_path.clone()) else { return };
+        let ids: Vec<String> = found.iter().map(|t| t.id.clone()).collect();
+        let stored = self
+            .favorites
+            .iter()
+            .chain(&self.hidden)
+            .chain(self.settings.tags.keys())
+            .chain(self.settings.recent.iter().map(|u| &u.id));
+        let pairs = crate::folders::moved_files(&old_root, &new_root, stored, &ids);
+        // Still in Disc through another folder: those keep theirs as well.
+        let kept: HashSet<&String> = self.folder_tracks.values().flatten().map(|t| &t.id).collect();
+        for (old, new) in &pairs {
+            let keep = kept.contains(old);
+            for set in [&mut self.favorites, &mut self.hidden] {
+                if set.contains(old) {
+                    set.insert(new.clone());
+                    if !keep {
+                        set.remove(old);
+                    }
+                }
+            }
+            if !self.settings.tags.contains_key(new) {
+                if let Some(t) = self.settings.tags.get(old).cloned() {
+                    self.settings.tags.insert(new.clone(), t);
+                    if !keep {
+                        self.settings.tags.remove(old);
+                    }
+                }
+            }
+            if !self.settings.recent.iter().any(|u| u.id == *new) {
+                self.settings.recent.iter_mut().filter(|u| u.id == *old).for_each(|u| u.id = new.clone());
+            }
+        }
+        // Nothing matched: probably the wrong folder. If it's linked again,
+        // look from where the files really were.
+        if !pairs.is_empty() {
+            self.moved_from.remove(folder_id);
+            self.mark_settings_dirty();
+        }
+    }
+
+    /// Is `active` one of the built-in lists, not a folder?
+    pub fn is_builtin_list(key: &str) -> bool {
+        matches!(key, "all" | "favorites" | "recent" | "removed")
+    }
+
+    /// The songs in the list that's open on the left, in folder order.
+    fn active_tracks(&self) -> Vec<TrackRef> {
+        match self.active.as_str() {
+            "all" => self.all_tracks.clone(),
+            "favorites" => self.all_tracks.iter().filter(|t| self.favorites.contains(&t.id)).cloned().collect(),
+            "removed" => self.removed_tracks.clone(),
+            "recent" => {
+                let by_id: HashMap<&String, &TrackRef> = self.all_tracks.iter().map(|t| (&t.id, t)).collect();
+                self.settings.recent.iter().filter_map(|u| by_id.get(&u.id).map(|t| (*t).clone())).collect()
+            }
+            k => self.model.node_tracks(k),
+        }
+    }
+
+    /// Sorts by the Sort menu's choice.
+    fn sorted(&mut self, tracks: &mut [TrackRef]) {
+        if self.settings.sort == "length" {
+            // The ones not known yet go last, until they've all been read.
+            self.awaiting_lengths = self.waves.find_lengths(tracks.iter().map(|t| (t.id.as_str(), t.path.as_path())));
+        }
+        sort_tracks(tracks, &self.settings.sort, self.settings.sort_desc, &|t| self.waves.duration(&t.id));
+    }
+
     fn rebuild_if_needed(&mut self) {
+        if self.awaiting_lengths && !self.waves.finding_lengths() {
+            self.awaiting_lengths = false;
+            self.queue_dirty = true;
+            self.view_dirty = true;
+        }
         if self.model_dirty {
             self.model_dirty = false;
             // Removed-from-Disc tracks are filtered out before anything sees them.
@@ -330,7 +468,7 @@ impl DiscApp {
                 self.active = "all".into();
             }
             // The view's folder may have just disappeared.
-            if !matches!(self.active.as_str(), "all" | "favorites" | "removed") && !self.model.nodes.contains_key(&self.active) {
+            if !Self::is_builtin_list(&self.active) && !self.model.nodes.contains_key(&self.active) {
                 let folder_id = parse_selection(&self.active).0.to_string();
                 if !self.settings.folders.iter().any(|f| f.id == folder_id) {
                     self.active = "all".into();
@@ -340,30 +478,38 @@ impl DiscApp {
         }
         if self.view_dirty {
             self.view_dirty = false;
-            let q = self.search.trim().to_lowercase();
-            self.view = if !q.is_empty() {
-                // A search always spans the whole library, and matches file
-                // names and tags.
-                let tags = &self.settings.tags;
-                self.all_tracks
-                    .iter()
-                    .filter(|t| t.file_name.to_lowercase().contains(&q) || crate::tags::matches(tags, &t.id, &q))
-                    .cloned()
-                    .collect()
-            } else if self.active == "favorites" {
-                self.all_tracks.iter().filter(|t| self.favorites.contains(&t.id)).cloned().collect()
-            } else if self.active == "removed" {
-                self.removed_tracks.clone()
-            } else if self.active == "all" {
-                self.all_tracks.clone()
-            } else {
-                self.model.node_tracks(&self.active)
-            };
-            sort_tracks(&mut self.view, &self.settings.sort, self.settings.sort_desc);
+            let query = Query::parse(&self.search, &self.settings.tags);
+            // A search spans the whole library unless it was narrowed to
+            // the open list. Removed tracks are only ever found in Removed.
+            let everywhere = query.is_some() && !self.search_here && self.active != "removed";
+            let mut view = if everywhere { self.all_tracks.clone() } else { self.active_tracks() };
+            let mut ranks: HashMap<String, u8> = HashMap::new();
+            if let Some(q) = &query {
+                let names: HashMap<&str, &str> = self.settings.folders.iter().map(|f| (f.id.as_str(), f.name.as_str())).collect();
+                view.retain(|t| {
+                    let rank = q.rank(t, names.get(t.folder_id.as_str()).unwrap_or(&""), &self.settings.tags);
+                    rank.is_some_and(|r| {
+                        ranks.insert(t.id.clone(), r);
+                        true
+                    })
+                });
+            }
+            // Recently used has its own order: newest first.
+            if everywhere || self.active != "recent" {
+                self.sorted(&mut view);
+            }
+            // Unless they're sorted some way, name matches go first.
+            if query.is_some() && self.settings.sort == "default" {
+                view.sort_by_key(|t| ranks.get(&t.id).copied().unwrap_or(0));
+            }
+            self.view = view;
             // Selected songs that are no longer listed drop out of the selection.
             if !self.track_sel.is_empty() {
                 let shown: HashSet<&String> = self.view.iter().map(|t| &t.id).collect();
                 self.track_sel.retain(|id| shown.contains(id));
+            }
+            if std::mem::take(&mut self.queue_dirty) {
+                self.reorder_queue();
             }
             self.publish_to_claude();
         }
@@ -381,6 +527,35 @@ impl DiscApp {
         }
         self.mark_settings_dirty();
         self.view_dirty = true;
+        self.queue_dirty = true;
+        self.show_place();
+    }
+
+    /// With the list in a new order: stay on the selected song if there is
+    /// one, otherwise start from the top.
+    fn show_place(&mut self) {
+        match self.track_lead.clone().filter(|id| self.track_sel.contains(id)) {
+            Some(id) => self.reveal = Some(id),
+            None => self.scroll_top = true,
+        }
+    }
+
+    /// The search text (or where it looks) changed.
+    pub fn search_changed(&mut self) {
+        self.view_dirty = true;
+        if self.search.trim().is_empty() {
+            self.search_here = false;
+            self.show_place();
+        } else {
+            self.scroll_top = true;
+        }
+    }
+
+    pub fn clear_search(&mut self) {
+        if !self.search.is_empty() {
+            self.search.clear();
+            self.search_changed();
+        }
     }
 
     /// Hands the connector a fresh copy of what Claude can see.
@@ -389,6 +564,7 @@ impl DiscApp {
         let active_name = match self.active.as_str() {
             "all" => "All Music".to_string(),
             "favorites" => "Favorites".to_string(),
+            "recent" => "Recently used".to_string(),
             "removed" => "Removed".to_string(),
             k => self.model.nodes.get(k).map(|n| n.name.clone()).unwrap_or_default(),
         };
@@ -466,6 +642,15 @@ impl DiscApp {
                 self.hidden.insert(new_id.clone());
             }
             crate::tags::rename(&mut self.settings.tags, old, &new_id);
+            for u in self.settings.recent.iter_mut().filter(|u| u.id == *old) {
+                u.id = new_id.clone();
+            }
+            if self.track_sel.remove(old) {
+                self.track_sel.insert(new_id.clone());
+            }
+            for id in [&mut self.track_anchor, &mut self.track_lead].into_iter().flatten().filter(|id| *id == old) {
+                *id = new_id.clone();
+            }
             for q in self.queue.iter_mut().filter(|q| *q == old) {
                 *q = new_id.clone();
             }
@@ -501,7 +686,7 @@ impl DiscApp {
 
     /// The directory on disk behind a tree node, and its display name.
     pub fn node_dir(&self, key: &str) -> Option<(PathBuf, String)> {
-        if matches!(key, "" | "all" | "favorites" | "removed") {
+        if key.is_empty() || Self::is_builtin_list(key) {
             return None;
         }
         let (folder_id, sub) = parse_selection(key);
@@ -514,11 +699,36 @@ impl DiscApp {
         Some((dir, name))
     }
 
+    /// Opens a list from the left. A search ends: it was covering the list.
     pub fn set_active(&mut self, key: &str) {
-        if self.active != key {
+        let searching = !self.search.is_empty();
+        if self.active != key || searching {
             self.active = key.to_string();
+            self.search.clear();
+            self.search_here = false;
             self.view_dirty = true;
+            self.scroll_top = true;
         }
+    }
+
+    /// The folder that files get added to: the open one, unless a search is
+    /// covering it or it can't be reached.
+    pub fn import_target(&self) -> Option<(PathBuf, String)> {
+        let reachable = !self.missing.contains(parse_selection(&self.active).0);
+        self.active_dir().filter(|_| reachable && self.search.trim().is_empty())
+    }
+
+    /// Goes to the song that's playing, in its own folder if it isn't in
+    /// the list right now.
+    pub fn show_current(&mut self) {
+        let Some(t) = self.current.clone() else { return };
+        if !self.view.iter().any(|v| v.id == t.id) {
+            let key = if self.hidden.contains(&t.id) { "removed" } else { t.folder_id.as_str() };
+            self.set_active(key);
+        }
+        self.select_track(&t.id, false, false);
+        self.reveal = Some(t.id.clone());
+        self.scroll_top = false;
     }
 
     // --- Folders ------------------------------------------------------------
@@ -543,14 +753,21 @@ impl DiscApp {
         let Some(picked) = dialog.pick_folders() else { return };
 
         let paths = picked.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let msg = self.link_folders(paths, parent);
+        self.show_toast(msg);
+    }
+
+    /// Adds these directories to Disc under `parent`. Returns what happened,
+    /// for a message.
+    fn link_folders(&mut self, paths: Vec<String>, parent: &str) -> String {
+        let parent_name = self.node_dir(parent).map(|(_, n)| n);
         let result = crate::folders::nest_paths(&mut self.settings, &self.model, paths, parent);
         let (added, moved) = (result.added.len(), result.moved);
         if added + moved == 0 {
-            self.show_toast("Those folders can't go inside themselves");
-            return;
+            return "Those folders can't go inside themselves".into();
         }
         if let [only] = result.added.as_slice() {
-            self.active = only.clone();
+            self.set_active(only);
         }
         if !parent.is_empty() {
             self.expanded.insert(parent.to_string());
@@ -559,13 +776,12 @@ impl DiscApp {
         self.sync_folders();
 
         let where_ = parent_name.map(|n| format!(" inside \"{n}\"")).unwrap_or_default();
-        let msg = match (added, moved) {
+        match (added, moved) {
             (1, 0) => format!("Added 1 folder{where_}"),
             (n, 0) => format!("Added {n} folders{where_}"),
             (0, m) => format!("Moved {m} folder{}{where_} (already in Disc)", if m == 1 { "" } else { "s" }),
             (n, m) => format!("Added {n} and moved {m} folder{}{where_}", if n + m == 1 { "" } else { "s" }),
-        };
-        self.show_toast(msg);
+        }
     }
 
     /// Points a Disc folder at a different directory on disk, keeping its
@@ -579,8 +795,13 @@ impl DiscApp {
             dialog = dialog.set_directory(start);
         }
         let Some(picked) = dialog.pick_folder() else { return };
-        let path = picked.to_string_lossy().into_owned();
-        match crate::folders::relink(&mut self.settings, id, &path) {
+        self.link_to(id, &picked.to_string_lossy());
+    }
+
+    /// The part of `relink_folder` after picking the place.
+    pub fn link_to(&mut self, id: &str, path: &str) {
+        let Some(folder) = self.settings.folders.iter().find(|f| f.id == id).cloned() else { return };
+        match crate::folders::relink(&mut self.settings, id, path) {
             Ok(true) => {}
             Ok(false) => return,
             Err(msg) => {
@@ -588,13 +809,15 @@ impl DiscApp {
                 return;
             }
         }
-        // Its old tracks are stale; the rescan fills in the new ones.
+        // Its old tracks are stale; the rescan fills in the new ones, and
+        // hands them the old ones' hearts and tags.
+        self.moved_from.entry(id.to_string()).or_insert(folder.folder_path);
         self.folder_tracks.remove(id);
         self.missing.remove(id);
         self.mark_settings_dirty();
         self.sync_folders();
         let name = self.settings.folders.iter().find(|f| f.id == id).map(|f| f.name.clone()).unwrap_or_default();
-        self.show_toast(format!("\"{name}\" now shows {}", picked.display()));
+        self.show_toast(format!("\"{name}\" is linked to its new place"));
     }
 
     pub fn remove_folders(&mut self, ids: &[String]) {
@@ -639,14 +862,25 @@ impl DiscApp {
     // --- Files ----------------------------------------------------------------
 
     /// Copies files into the folder currently being viewed, off the UI thread.
-    pub fn import_into_active(&mut self, files: Vec<PathBuf>) {
-        let files: Vec<PathBuf> = files.into_iter().filter(|p| library::is_importable(p)).collect();
+    /// Returns what happened, for a message.
+    fn import_into_active(&mut self, files: Vec<PathBuf>) -> String {
+        let total = files.len();
+        let (files, other): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| library::is_importable(p));
         if files.is_empty() {
-            return;
+            let mut exts: Vec<String> = other.iter().filter_map(|p| p.extension()).map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).collect();
+            exts.sort();
+            exts.dedup();
+            return match exts.as_slice() {
+                [one] => format!("Disc can't use {one} files"),
+                _ => "Disc can't use those files".into(),
+            };
         }
-        let Some((dir, name)) = self.active_dir() else {
-            self.show_toast("Pick a folder on the left first, then drop files onto it");
-            return;
+        let Some((dir, name)) = self.import_target() else {
+            return if self.search.trim().is_empty() || Self::is_builtin_list(&self.active) {
+                "Open a folder on the left first, then drop files onto it".into()
+            } else {
+                "Clear the search first, so you can see which folder the files go to".into()
+            };
         };
         let folder_id = parse_selection(&self.active).0.to_string();
         let n = files.len();
@@ -661,7 +895,8 @@ impl DiscApp {
                 scan(id, path);
             }
         });
-        self.show_toast(format!("Adding {n} file{} to {name}", if n == 1 { "" } else { "s" }));
+        let skipped = if n < total { format!(" ({} skipped: not audio Disc can use)", total - n) } else { String::new() };
+        format!("Copying {n} file{} to {name}{skipped}", if n == 1 { "" } else { "s" })
     }
 
     fn library_scan_handle(&self) -> Option<Box<dyn Fn(String, String) + Send>> {
@@ -674,10 +909,11 @@ impl DiscApp {
     pub fn pick_and_import(&mut self) {
         if let Some(files) = rfd::FileDialog::new()
             .set_title("Import files")
-            .add_filter("Audio / video", &["mp3", "wav", "ogg", "mov"])
+            .add_filter("Audio / video", &[&library::AUDIO[..], &["mov"]].concat())
             .pick_files()
         {
-            self.import_into_active(files);
+            let msg = self.import_into_active(files);
+            self.show_toast(msg);
         }
     }
 
@@ -707,14 +943,25 @@ impl DiscApp {
         }
     }
 
-    /// Hides a track from Disc. The file stays where it is; Ctrl+Z undoes it.
-    pub fn remove_track_from_disc(&mut self, track: &TrackRef) {
-        if !self.hidden.insert(track.id.clone()) {
-            return;
+    /// Hides tracks from Disc. The files stay where they are; Ctrl+Z brings
+    /// them all back at once.
+    pub fn remove_tracks_from_disc(&mut self, tracks: &[TrackRef]) {
+        let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).filter(|id| !self.hidden.contains(id)).collect();
+        let Some(first) = ids.first() else { return };
+        // The selection moves on to the next track still in the list.
+        let gone: HashSet<&String> = ids.iter().collect();
+        if ids.iter().any(|id| self.track_sel.contains(id)) {
+            let at = self.view.iter().position(|t| t.id == *first).unwrap_or(0);
+            let next = self.view[at..].iter().find(|t| !gone.contains(&t.id)).or_else(|| self.view[..at].iter().rev().find(|t| !gone.contains(&t.id)));
+            if let Some(next) = next.map(|t| t.id.clone()) {
+                self.select_track(&next, false, false);
+            }
         }
-        self.undo.push(UndoStep::Removed(vec![track.id.clone()]));
+        let what = if ids.len() == 1 { format!("\"{}\"", self.track_name(first)) } else { n_tracks(ids.len()) };
+        self.hidden.extend(ids.iter().cloned());
+        self.undo.push(UndoStep::Removed(ids));
         self.hidden_changed();
-        self.show_toast(format!("Removed \"{}\" from Disc  ·  Ctrl+Z to undo", track.stem));
+        self.show_toast(format!("Removed {what} from Disc  ·  Ctrl+Z to undo"));
     }
 
     /// Puts removed tracks back in the library (Ctrl+Z undoes this too).
@@ -745,8 +992,7 @@ impl DiscApp {
             UndoStep::TagDeleted { tag, tracks } => {
                 crate::tags::add_many(&mut self.settings.tags, &tracks, &tag);
                 self.tags_changed();
-                let n = tracks.len();
-                format!("Put \"{tag}\" back on {n} song{}", if n == 1 { "" } else { "s" })
+                format!("Put \"{tag}\" back on {}", n_tracks(tracks.len()))
             }
             UndoStep::Renamed { pairs, by_claude } => {
                 // Newest first, so chains like A→B, B→C unwind cleanly.
@@ -780,7 +1026,10 @@ impl DiscApp {
                 for id in &ids {
                     self.hidden.remove(id);
                 }
-                format!("Restored \"{}\"", self.track_name(&ids[0]))
+                match ids.as_slice() {
+                    [one] => format!("Restored \"{}\"", self.track_name(one)),
+                    _ => format!("Restored {}", n_tracks(ids.len())),
+                }
             }
             UndoStep::Restored(ids) => {
                 let n = ids.len();
@@ -838,6 +1087,7 @@ impl DiscApp {
                 for t in &self.view[lo..=hi] {
                     self.track_sel.insert(t.id.clone());
                 }
+                self.track_lead = Some(id.to_string());
                 return;
             }
         }
@@ -850,6 +1100,68 @@ impl DiscApp {
             self.track_sel.insert(id.to_string());
         }
         self.track_anchor = Some(id.to_string());
+        self.track_lead = Some(id.to_string());
+    }
+
+    /// The song the keyboard acts on: the last one selected.
+    pub fn lead_track(&self) -> Option<TrackRef> {
+        let id = self.track_lead.as_ref().filter(|id| self.track_sel.contains(*id))?;
+        self.view.iter().find(|t| t.id == *id).cloned()
+    }
+
+    /// Up / Down: selects the next row over (Shift: extends the selection).
+    /// While music plays, it moves on to that song. `held`: the key is
+    /// being held down.
+    pub fn step_selection(&mut self, down: bool, extend: bool, held: bool) {
+        let Some(last) = self.view.len().checked_sub(1) else { return };
+        let from = self.lead_track().or_else(|| self.current.clone()).and_then(|t| self.view.iter().position(|v| v.id == t.id));
+        let to = match from {
+            None => 0,
+            Some(i) if down => (i + 1).min(last),
+            Some(i) => i.saturating_sub(1),
+        };
+        let t = self.view[to].clone();
+        self.sb.focused = false;
+        self.reveal = Some(t.id.clone());
+        self.select_track(&t.id, false, extend);
+        if from == Some(to) || extend || t.is_video {
+            return;
+        }
+        if self.is_playing() || self.play_soon.is_some() {
+            // Holding the key down shouldn't start every song it passes.
+            let wait = Duration::from_millis(if held { 150 } else { 0 });
+            self.play_soon = Some((t.id.clone(), Instant::now() + wait));
+        }
+    }
+
+    /// Plays the song an arrow key landed on, once the key has settled.
+    fn tick_play_soon(&mut self, ctx: &egui::Context) {
+        let Some((id, at)) = &self.play_soon else { return };
+        let now = Instant::now();
+        if now < *at {
+            ctx.request_repaint_after(*at - now);
+            return;
+        }
+        let id = id.clone();
+        self.play_soon = None;
+        if let Some(t) = self.view.iter().find(|t| t.id == id).cloned() {
+            self.play_from_list(&t);
+        }
+    }
+
+    /// Selects the first song in the list (from the search box).
+    pub fn select_first(&mut self) {
+        if let Some(t) = self.view.first().cloned() {
+            self.sb.focused = false;
+            self.reveal = Some(t.id.clone());
+            self.select_track(&t.id, false, false);
+        }
+    }
+
+    pub fn start_rename(&mut self, t: &TrackRef) {
+        self.renaming = Some((t.id.clone(), t.stem.clone()));
+        self.renaming_focus_requested = false;
+        self.reveal = Some(t.id.clone());
     }
 
     pub fn select_all_tracks(&mut self) {
@@ -879,12 +1191,12 @@ impl DiscApp {
             return;
         }
         let n = before.len();
-        let songs = format!("{n} song{}", if n == 1 { "" } else { "s" });
+        let songs = n_tracks(n);
         let what = if merged { format!("merging \"{old}\" into \"{new}\"") } else { format!("renaming \"{old}\" to \"{new}\"") };
         self.undo.push(UndoStep::TagsEdited { before, what });
         // A search for the old name follows it.
         if self.search.trim().trim_start_matches('#').eq_ignore_ascii_case(old) {
-            self.search = new.clone();
+            self.search = if self.search.trim().starts_with('#') { format!("#{new}") } else { new.clone() };
         }
         self.tags_changed();
         self.show_toast(if merged {
@@ -900,14 +1212,15 @@ impl DiscApp {
         if n == 0 {
             return;
         }
-        let songs = if n == 1 { "1 song".to_string() } else { format!("all {n} songs") };
+        let songs = if n == 1 { "the 1 track that has".to_string() } else { format!("all {n} tracks that have") };
         self.confirm = Some((
             Confirm {
                 title: format!("Delete the tag \"{tag}\"?"),
                 message: format!(
-                    "It will be removed from {songs} that have it. The songs themselves aren't touched, and Ctrl+Z brings the tag back."
+                    "It will be removed from {songs} it. The tracks themselves aren't touched, and Ctrl+Z brings the tag back."
                 ),
-                confirm_label: "Delete Tag".into(),
+                confirm_label: "Delete tag".into(),
+                danger: true,
             },
             PendingConfirm::DeleteTag(tag.to_string()),
         ));
@@ -921,12 +1234,46 @@ impl DiscApp {
         let n = tracks.len();
         self.undo.push(UndoStep::TagDeleted { tag: tag.to_string(), tracks });
         self.tags_changed();
-        self.show_toast(format!("Deleted \"{tag}\" from {n} song{}  ·  Ctrl+Z to undo", if n == 1 { "" } else { "s" }));
+        self.show_toast(format!("Deleted \"{tag}\" from {}  ·  Ctrl+Z to undo", n_tracks(n)));
     }
 
-    /// Clicking a tag chip: search for that tag.
+    /// Clicking a tag chip: search for exactly that tag.
     pub fn search_tag(&mut self, tag: &str) {
-        self.search = tag.to_string();
+        self.search = format!("#{tag}");
+        self.search_changed();
+    }
+
+    /// Hearts all of these, or takes the hearts off if they all have one.
+    pub fn favorite_all(&mut self, ids: &[String], on: bool) {
+        for id in ids {
+            if on {
+                self.favorites.insert(id.clone());
+            } else {
+                self.favorites.remove(id);
+            }
+        }
+        self.mark_settings_dirty();
+        self.view_dirty = true;
+    }
+
+    /// These were dropped into another program.
+    pub fn dragged_out(&mut self, tracks: &[TrackRef]) {
+        // The timeline is about to need the speakers.
+        if let Some(a) = &self.audio {
+            a.pause();
+        }
+        self.play_soon = None;
+        let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+        self.settings.note_used(&ids, now_secs());
+        self.mark_settings_dirty();
+        if self.active == "recent" {
+            self.view_dirty = true;
+        }
+    }
+
+    pub fn forget_used(&mut self, ids: &[String]) {
+        self.settings.recent.retain(|u| !ids.contains(&u.id));
+        self.mark_settings_dirty();
         self.view_dirty = true;
     }
 
@@ -938,6 +1285,15 @@ impl DiscApp {
         if self.active == "favorites" {
             self.view_dirty = true;
         }
+    }
+
+    /// How many recently used songs are in the library right now.
+    pub fn recent_count(&self) -> usize {
+        if self.settings.recent.is_empty() {
+            return 0;
+        }
+        let ids: HashSet<&String> = self.settings.recent.iter().map(|u| &u.id).collect();
+        self.all_tracks.iter().filter(|t| ids.contains(&t.id)).count()
     }
 
     // --- Playback ---------------------------------------------------------------
@@ -959,15 +1315,76 @@ impl DiscApp {
         self.audio.as_ref().map(|a| a.position()).unwrap_or(0.0)
     }
 
-    pub fn play_track(&mut self, track: &TrackRef, start_fraction: f64) {
+    /// Returns whether it's playing now.
+    pub fn play_track(&mut self, track: &TrackRef, start_fraction: f64) -> bool {
         if track.is_video || self.is_missing(track) {
-            return;
+            return false;
         }
+        self.play_soon = None;
         let known = self.waves.duration(&track.id);
-        let Some(audio) = &mut self.audio else { return };
+        let Some(audio) = &mut self.audio else { return false };
         match audio.load(&track.path, start_fraction, known) {
-            Ok(()) => self.current = Some(track.clone()),
-            Err(e) => self.show_toast(format!("Couldn't play {}: {e}", track.stem)),
+            Ok(()) => {
+                self.current = Some(track.clone());
+                self.unplayable.remove(&track.id);
+                true
+            }
+            Err(e) => {
+                self.unplayable.insert(track.id.clone());
+                self.show_toast(format!("Couldn't play {}: {e}", track.stem));
+                false
+            }
+        }
+    }
+
+    /// Plays a song from the list, from its beginning, with the rest of the
+    /// list queued up behind it.
+    pub fn play_from_list(&mut self, t: &TrackRef) {
+        self.start_queue_at(t);
+        self.play_track(t, 0.0);
+    }
+
+    /// Makes the visible list the queue, positioned at `t` (keeps the
+    /// current queue if `t` is already in it and it was built from this
+    /// same list).
+    pub fn start_queue_at(&mut self, t: &TrackRef) {
+        let ids: Vec<String> = self.view.iter().filter(|x| !x.is_video).map(|x| x.id.clone()).collect();
+        if same_songs(&self.queue, &ids) {
+            if let Some(i) = self.queue.iter().position(|id| *id == t.id) {
+                self.queue_index = Some(i);
+                return;
+            }
+        }
+        if self.settings.shuffle {
+            let rest: Vec<String> = ids.into_iter().filter(|id| *id != t.id).collect();
+            let mut q = vec![t.id.clone()];
+            q.extend(self.shuffled_ids(&rest));
+            self.queue = q;
+            self.queue_index = Some(0);
+        } else {
+            self.queue_index = ids.iter().position(|id| *id == t.id);
+            self.queue = ids;
+        }
+    }
+
+    /// Puts the queue in the order the list is in now, staying on the
+    /// current song. With Shuffle on it's left as it is.
+    fn reorder_queue(&mut self) {
+        let Some(i) = self.queue_index.filter(|_| !self.settings.shuffle) else { return };
+        let Some(now) = self.queue.get(i).cloned() else { return };
+        let listed: Vec<String> = self.view.iter().filter(|t| !t.is_video).map(|t| t.id.clone()).collect();
+        let queue = if same_songs(&self.queue, &listed) {
+            listed
+        } else {
+            // It came from another list than the one that's open.
+            let queued: HashSet<&String> = self.queue.iter().collect();
+            let mut tracks: Vec<TrackRef> = self.all_tracks.iter().chain(&self.removed_tracks).filter(|t| queued.contains(&t.id)).cloned().collect();
+            self.sorted(&mut tracks);
+            tracks.iter().map(|t| t.id.clone()).collect()
+        };
+        if let Some(i) = queue.iter().position(|id| *id == now) {
+            self.queue = queue;
+            self.queue_index = Some(i);
         }
     }
 
@@ -1024,54 +1441,65 @@ impl DiscApp {
         }
         self.queue = ordered;
         self.queue_index = Some(0);
-        if let Some(t) = self.track_by_id(&self.queue[0]) {
-            self.play_track(&t, 0.0);
+        if !self.play_queued(0) {
+            self.play_next();
         }
     }
 
+    /// Plays the queue's song number `i`. False if it's gone or won't play.
+    fn play_queued(&mut self, i: usize) -> bool {
+        self.track_by_id(&self.queue[i]).is_some_and(|t| self.play_track(&t, 0.0))
+    }
+
+    /// Moves on to the next song that plays, skipping any that don't (but
+    /// going around once at most).
     pub fn play_next(&mut self) {
-        let Some(i) = self.queue_index else { return };
-        if i + 1 < self.queue.len() {
-            self.queue_index = Some(i + 1);
-            if let Some(t) = self.track_by_id(&self.queue[i + 1]) {
-                self.play_track(&t, 0.0);
+        let Some(mut i) = self.queue_index else { return };
+        for _ in 0..self.queue.len() {
+            if i + 1 < self.queue.len() {
+                i += 1;
+            } else if self.settings.shuffle {
+                // End of the queue: with Shuffle on, reshuffle and keep going.
+                let last = self.queue[i].clone();
+                let ids = self.queue.clone();
+                let mut next = self.shuffled_ids(&ids);
+                if next.len() > 1 && next[0] == last {
+                    next.swap(0, 1);
+                }
+                self.queue = next;
+                i = 0;
             } else {
-                self.play_next();
+                break;
             }
-            return;
+            self.queue_index = Some(i);
+            if self.play_queued(i) {
+                return;
+            }
         }
-        // End of the queue: with Shuffle on, reshuffle and keep going.
-        if self.settings.shuffle && !self.queue.is_empty() {
-            let last = self.queue[i].clone();
-            let ids = self.queue.clone();
-            let mut next = self.shuffled_ids(&ids);
-            if next.len() > 1 && next[0] == last {
-                next.swap(0, 1);
-            }
-            self.queue = next;
-            self.queue_index = Some(0);
-            if let Some(t) = self.track_by_id(&self.queue[0]) {
-                self.play_track(&t, 0.0);
-            }
-        } else {
-            self.queue.clear();
-            self.queue_index = None;
-        }
+        self.queue.clear();
+        self.queue_index = None;
     }
 
     pub fn play_prev(&mut self) {
         let Some(i) = self.queue_index else { return };
-        if i == 0 {
-            return;
-        }
-        self.queue_index = Some(i - 1);
-        if let Some(t) = self.track_by_id(&self.queue[i - 1]) {
-            self.play_track(&t, 0.0);
+        for j in (0..i).rev() {
+            if self.play_queued(j) {
+                self.queue_index = Some(j);
+                return;
+            }
         }
     }
 
     pub fn toggle_shuffle(&mut self) {
         self.settings.shuffle = !self.settings.shuffle;
+        if !self.settings.shuffle {
+            self.reorder_queue();
+        } else if let Some(i) = self.queue_index.filter(|i| *i < self.queue.len()) {
+            // Mix up the songs still to come.
+            let rest = self.queue.split_off(i + 1);
+            let rest = self.shuffled_ids(&rest);
+            self.queue.extend(rest);
+        }
         self.mark_settings_dirty();
         self.show_toast(if self.settings.shuffle { "Shuffle on" } else { "Shuffle off" });
     }
@@ -1169,6 +1597,12 @@ impl DiscApp {
 
     pub fn toggle_pin(&mut self, ctx: &egui::Context) {
         self.pinned = !self.pinned;
+        self.settings.pinned = self.pinned;
+        self.mark_settings_dirty();
+        self.apply_pin(ctx);
+    }
+
+    fn apply_pin(&self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pinned {
             egui::WindowLevel::AlwaysOnTop
         } else {
@@ -1179,7 +1613,13 @@ impl DiscApp {
     // --- Per-frame -----------------------------------------------------------------
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        // Behind a dialog, keys belong to the dialog.
+        if self.confirm.is_some() || self.tag_editor.is_some() || self.tag_rename.is_some() {
+            return;
+        }
         let typing = ctx.egui_wants_keyboard_input();
+        // A menu or panel is open: it uses the arrows and Esc.
+        let menu = egui::Popup::is_any_open(ctx) || self.theme_menu_open || self.ai_menu_open || self.settings_open;
         // Ctrl+Z: undo the last remove / restore / rename (text boxes keep their own undo).
         let undo = ctx.input(|i| !typing && i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z));
         if undo {
@@ -1191,23 +1631,67 @@ impl DiscApp {
         }
         // Track list selection (the folder column has its own Ctrl+A / Esc
         // while it was the last thing clicked).
-        if !typing && !self.sb.focused && self.confirm.is_none() && self.tag_editor.is_none() && self.tag_rename.is_none() {
-            let (all, esc) = ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::A), i.key_pressed(egui::Key::Escape)));
-            if all {
-                self.select_all_tracks();
-            } else if esc {
-                self.track_sel.clear();
+        if !typing && !menu && self.sb.drag.is_none() {
+            let (all, esc, enter, del, f2) = ctx.input(|i| {
+                (
+                    i.modifiers.command && i.key_pressed(egui::Key::A),
+                    i.key_pressed(egui::Key::Escape),
+                    i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Delete),
+                    i.key_pressed(egui::Key::F2),
+                )
+            });
+            if esc && !self.search.is_empty() {
+                // First the search, then (next time) the selection.
+                self.clear_search();
+            } else if !self.sb.focused {
+                if all {
+                    self.select_all_tracks();
+                } else if esc {
+                    self.track_sel.clear();
+                } else if enter {
+                    if let Some(t) = self.lead_track() {
+                        self.play_from_list(&t);
+                    }
+                } else if del && self.active != "removed" {
+                    // Only ever off Disc's list; files are deleted from the
+                    // right-click menu, one at a time.
+                    let sel = self.selected_tracks();
+                    self.remove_tracks_from_disc(&sel);
+                } else if f2 {
+                    if let Some(t) = self.lead_track() {
+                        self.start_rename(&t);
+                    }
+                }
+            }
+            // (held, down, modifiers) for each arrow press.
+            let arrows: Vec<(bool, bool, egui::Modifiers)> = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Key { key: key @ (egui::Key::ArrowUp | egui::Key::ArrowDown), pressed: true, repeat, modifiers, .. } => {
+                            Some((*repeat, *key == egui::Key::ArrowDown, *modifiers))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for (held, down, m) in arrows {
+                if m.command {
+                    let step = if down { -0.05 } else { 0.05 };
+                    self.set_volume(((self.settings.volume + step) * 100.0).round() / 100.0);
+                } else {
+                    self.step_selection(down, m.shift, held);
+                }
             }
         }
-        let (focus_search, space, left, right, up, down, s_key) = ctx.input(|i| {
+        let (focus_search, space, left, right, s_key) = ctx.input(|i| {
             let ctrl_f = i.modifiers.command && i.key_pressed(egui::Key::F);
             (
                 ctrl_f || (!typing && i.key_pressed(egui::Key::Slash)),
                 !typing && i.key_pressed(egui::Key::Space),
                 !typing && i.key_pressed(egui::Key::ArrowLeft),
                 !typing && i.key_pressed(egui::Key::ArrowRight),
-                !typing && i.key_pressed(egui::Key::ArrowUp),
-                !typing && i.key_pressed(egui::Key::ArrowDown),
                 !typing && !i.modifiers.command && i.key_pressed(egui::Key::S),
             )
         });
@@ -1215,8 +1699,17 @@ impl DiscApp {
             self.search_focus_requested = true;
         }
         if space {
-            if let Some(t) = self.current.clone() {
-                self.toggle_play(&t, false);
+            // While something plays, Space always pauses it. Otherwise it
+            // plays the selected song, or carries on with the paused one.
+            let picked = self.lead_track().filter(|t| !t.is_video && self.current.as_ref().is_none_or(|c| c.id != t.id));
+            match picked.filter(|_| !self.is_playing()) {
+                Some(t) => self.play_from_list(&t),
+                None => {
+                    self.play_soon = None;
+                    if let Some(t) = self.current.clone() {
+                        self.toggle_play(&t, false);
+                    }
+                }
             }
         }
         if left || right {
@@ -1224,12 +1717,7 @@ impl DiscApp {
                 a.seek_relative(if left { -5.0 } else { 5.0 });
             }
         }
-        if up {
-            self.set_volume(((self.settings.volume + 0.05) * 100.0).round() / 100.0);
-        }
-        if down {
-            self.set_volume(((self.settings.volume - 0.05) * 100.0).round() / 100.0);
-        }
+
         if s_key {
             self.toggle_shuffle();
         }
@@ -1241,7 +1729,23 @@ impl DiscApp {
         if dropped.is_empty() || Instant::now() < self.ignore_drops_until {
             return;
         }
-        self.import_into_active(dropped);
+        self.drop_in(dropped);
+    }
+
+    /// Dropped onto the window: folders are added to Disc (where they are),
+    /// files are copied into the open folder.
+    pub fn drop_in(&mut self, dropped: Vec<PathBuf>) {
+        let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = dropped.into_iter().partition(|p| p.is_dir());
+        // Files first: adding a folder opens it.
+        let mut said = Vec::new();
+        if !files.is_empty() {
+            said.push(self.import_into_active(files));
+        }
+        if !dirs.is_empty() {
+            let paths = dirs.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            said.push(self.link_folders(paths, ""));
+        }
+        self.show_toast(said.join("  ·  "));
     }
 
     fn tick_playback(&mut self) {
@@ -1259,7 +1763,15 @@ impl DiscApp {
                 }
             }
             if self.queue_index.is_some() {
+                let was = self.current.as_ref().map(|t| t.id.clone());
                 self.play_next();
+                // The selection comes along if it was just this song.
+                let now = self.current.as_ref().map(|t| t.id.clone());
+                if let (Some(was), Some(now)) = (was, now) {
+                    if was != now && self.track_sel.len() == 1 && self.track_sel.contains(&was) && self.view.iter().any(|t| t.id == now) {
+                        self.select_track(&now, false, false);
+                    }
+                }
             }
         }
     }
@@ -1348,7 +1860,21 @@ impl eframe::App for DiscApp {
         self.rebuild_if_needed();
         self.tick_playback();
         self.handle_keys(&ctx);
+        self.tick_play_soon(&ctx);
         self.handle_dropped_files(&ctx);
+        // Back in Disc: look again for folders that couldn't be found.
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.was_focused {
+            for id in &self.missing {
+                self.rescan(id);
+            }
+        }
+        self.was_focused = focused;
+        let place = crate::window::current(frame, self.settings.window);
+        if place != self.settings.window {
+            self.settings.window = place;
+            self.mark_settings_dirty();
+        }
         self.rebuild_if_needed();
 
         // One backdrop behind everything; the areas on top are see-through.
@@ -1420,8 +1946,16 @@ impl eframe::App for DiscApp {
 
 /// Orders a track list for the Sort menu. "default" keeps folder order.
 /// Ties always fall back to the name (natural order: "2" before "10").
-pub fn sort_tracks(tracks: &mut [TrackRef], key: &str, desc: bool) {
+pub fn sort_tracks(tracks: &mut [TrackRef], key: &str, desc: bool, length: &dyn Fn(&TrackRef) -> Option<f64>) {
     use std::cmp::Ordering;
+    if key == "length" {
+        // Unknown lengths go last either way.
+        tracks.sort_by_cached_key(|t| {
+            let ms = length(t).map(|d| (d * 1000.0) as i64);
+            (ms.is_none(), ms.map(|v| if desc { -v } else { v }), NaturalName(t.stem.clone()))
+        });
+        return;
+    }
     let ext = |t: &TrackRef| t.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let by_name = |a: &TrackRef, b: &TrackRef| tree::natural_cmp(&a.stem, &b.stem);
     let cmp: Box<dyn Fn(&TrackRef, &TrackRef) -> Ordering> = match key {
@@ -1432,6 +1966,30 @@ pub fn sort_tracks(tracks: &mut [TrackRef], key: &str, desc: bool) {
         _ => return,
     };
     tracks.sort_by(|a, b| if desc { cmp(b, a) } else { cmp(a, b) });
+}
+
+/// Sorts "2" before "10".
+#[derive(PartialEq, Eq)]
+struct NaturalName(String);
+
+impl Ord for NaturalName {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        tree::natural_cmp(&self.0, &other.0)
+    }
+}
+
+impl PartialOrd for NaturalName {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// The same songs, in any order?
+fn same_songs(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && {
+        let a: HashSet<&String> = a.iter().collect();
+        b.iter().all(|id| a.contains(id))
+    }
 }
 
 fn stem_of(p: &std::path::Path) -> String {
@@ -1455,7 +2013,6 @@ fn next_rand(state: &mut u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::sort_tracks;
     use crate::model::{Track, TrackRef};
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -1479,6 +2036,10 @@ mod tests {
         v.iter().map(|t| t.file_name.as_str()).collect()
     }
 
+    fn sort_tracks(v: &mut [TrackRef], key: &str, desc: bool) {
+        super::sort_tracks(v, key, desc, &|_| None);
+    }
+
     #[test]
     fn sorts_by_each_key() {
         let base = vec![t("Track 10.mp3", 5, 300), t("b.wav", 9, 100), t("Track 2.mp3", 1, 200), t("a.mp3", 9, 400)];
@@ -1496,5 +2057,15 @@ mod tests {
         assert_eq!(names(&v), ["Track 2.mp3", "Track 10.mp3", "a.mp3", "b.wav"]);
         sort_tracks(&mut v, "type", false);
         assert_eq!(names(&v), ["a.mp3", "Track 2.mp3", "Track 10.mp3", "b.wav"]);
+        // By length: unknown ones last, whichever way it goes.
+        let len = |t: &TrackRef| match t.stem.as_str() {
+            "a" => Some(9.0),
+            "b" => None,
+            _ => Some(60.0),
+        };
+        super::sort_tracks(&mut v, "length", false, &len);
+        assert_eq!(names(&v), ["a.mp3", "Track 2.mp3", "Track 10.mp3", "b.wav"]);
+        super::sort_tracks(&mut v, "length", true, &len);
+        assert_eq!(names(&v), ["Track 2.mp3", "Track 10.mp3", "a.mp3", "b.wav"]);
     }
 }

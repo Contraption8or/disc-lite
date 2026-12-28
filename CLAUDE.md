@@ -17,7 +17,28 @@ headless on a made-up library, clicks through it, and writes PNGs of every
 theme and dialog to `<dir>/shots` (`src/shots.rs`). Look at them after any UI
 change; it needs no window and never touches the real settings.
 
+`DISC_LITE_DATA=<another empty dir> cargo test shots_behaviour -- --ignored`
+uses the app with fake keys and clicks (selection, queue, search, drops,
+re-linking) and checks what happens. It changes settings and files, so it
+needs a folder of its own: skip it (`--skip behaviour`) in the command above.
+
 ## Things that aren't obvious
+- A fill on a track row means selected; the accent (bar, name, waveform)
+  means playing. `track_lead` is the row the keyboard acts on.
+- Space always pauses while something plays, even with another row selected.
+- `rebuild_if_needed` is the only place the list is built. To move it, set
+  `reveal` (a track id) or `scroll_top`; a changed order sets `queue_dirty`
+  so the queue follows.
+- The waveform sits on top of the row, so anything the row reacts to (menu,
+  drag) has to be hooked to both responses.
+- `folders::moved_files` pairs up files after a folder is re-linked;
+  `moved_from` holds the old place until something matches.
+- FLAC is left out on purpose: Adobe doesn't list it as a Premiere import
+  format, and dragging into Premiere is the point.
+- `window.rs` works in physical pixels through Win32, because egui's points
+  mean different things on monitors with different scaling.
+- Outline icons share a 16×16 grid and one line weight (`icons::Grid`); draw
+  them at 16 unless there's no room. `shots_icons` draws them all.
 - All state lives in `DiscApp` (`src/app.rs`); the `ui_*` modules collect
   clicks into an `Action` list and apply them after drawing, which keeps the
   borrow checker out of the way.
@@ -92,11 +113,11 @@ change; it needs no window and never touches the real settings.
 - Ctrl+Z is one stack (`UndoStep`) covering remove, restore and rename
   (rename undo includes Claude's whole batch).
 - A directory can be both an added folder and a scanned subfolder of
-  another added folder (Add Folder Inside… on a real subdirectory). The
+  another added folder (Add folder inside… on a real subdirectory). The
   deepest added folder owns those tracks; `tree::build_model` drops them
   from the outer folder (`nested_added_dirs`) so the tree doesn't show the
   directory twice.
 - Song tags live in `settings.tags` ({ track path: [tag] }, logic in
   `tags.rs`, dialog and row chips in `ui_tags.rs`). Like favorites they're
-  keyed by path, so `apply_renames` moves them. Search matches file name
-  OR tag, and the connector's `list_tracks` includes them as `disc_tags`.
+  keyed by path, so `apply_renames` moves them. Search (`search.rs`)
+  matches names, tags and folders, and the connector's `list_tracks` includes them as `disc_tags`.

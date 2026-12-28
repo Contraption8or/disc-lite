@@ -27,16 +27,7 @@ impl Audio {
     /// Replaces whatever's playing with `path`, starting at `start_fraction`
     /// of the way through.
     pub fn load(&mut self, path: &Path, start_fraction: f64, known_duration: Option<f64>) -> Result<(), String> {
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        let mut builder = Decoder::builder()
-            .with_data(std::io::BufReader::new(file))
-            .with_byte_len(len)
-            .with_seekable(true);
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            builder = builder.with_hint(ext);
-        }
-        let decoder = builder.build().map_err(|e| e.to_string())?;
+        let decoder = open(path)?;
         self.duration = decoder
             .total_duration()
             .map(|d| d.as_secs_f64())
@@ -106,4 +97,30 @@ impl Audio {
     pub fn set_volume(&self, v: f32) {
         self.player.set_volume(v.clamp(0.0, 1.0));
     }
+}
+
+fn open(path: &Path) -> Result<Decoder<std::io::BufReader<std::fs::File>>, String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut builder = Decoder::builder()
+        .with_data(std::io::BufReader::new(file))
+        .with_byte_len(len)
+        .with_seekable(true);
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        builder = builder.with_hint(ext);
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// For tests: the file opens, knows its length, and still has sound after
+/// jumping to `at` seconds.
+#[cfg(test)]
+pub fn check_playable(path: &Path, at: f64) {
+    let mut d = open(path).expect("opens");
+    let total = d.total_duration().expect("knows its length").as_secs_f64();
+    assert!(total > at);
+    d.try_seek(Duration::from_secs_f64(at)).expect("seeks");
+    let per_sec = d.sample_rate().get() as f64 * d.channels().get() as f64;
+    let left = d.count() as f64 / per_sec;
+    assert!((left - (total - at)).abs() < 0.3, "{left} s left of {total} after going to {at}");
 }
